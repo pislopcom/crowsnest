@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Crowsnest
+Comment=Monitor system resources and network traffic
+Icon=com.pislop.crowsnest
+Exec=sh -c "exec ~/.local/bin/pislop-crowsnest --window"
+Terminal=false
+Categories=System;Monitor;

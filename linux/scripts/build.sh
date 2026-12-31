@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+python3 -c 'import gi; gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); from gi.repository import Adw, Gtk'
 cargo test --release --locked --quiet
 cargo build --release --locked
 runtime=$(mktemp -d)
@@ -11,3 +12,6 @@ XDG_RUNTIME_DIR="$runtime" WLR_BACKENDS=headless WLR_RENDERER=pixman sway --vali
 [[ "${1:-}" == --no-install ]] && exit 0
 install -Dm755 "${CARGO_TARGET_DIR:-target}/release/pislop-crowsnest" "$HOME/.local/bin/pislop-crowsnest"
 install -Dm644 -t "${XDG_DATA_HOME:-$HOME/.local/share}/pislop-crowsnest" sway.conf waybar.css
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
+install -Dm644 ../docs/icon.png "$data/icons/hicolor/256x256/apps/com.pislop.crowsnest.png"
+install -Dm644 com.pislop.crowsnest.desktop "$data/applications/com.pislop.crowsnest.desktop"

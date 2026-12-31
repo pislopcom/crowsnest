@@ -102,9 +102,20 @@ fn main() -> io::Result<()> {
     match env::args().nth(1).as_deref() {
         Some("--waybar") => bar(),
         Some("--menu") => menu(),
+        Some("--window") | None => {
+            use std::os::unix::process::CommandExt;
+            Err(Command::new("python3")
+                .args(["-c", include_str!("window.py")])
+                .arg(env::current_exe()?)
+                .arg(serde_json::to_string(&pages::PAGES)?)
+                .exec())
+        }
+        Some("--awake-30") => pages::keep(Some(30)).map(|_| ()),
+        Some("--awake-120") => pages::keep(Some(120)).map(|_| ()),
+        Some("--awake-stop") => pages::keep(None).map(|_| ()),
         Some("--help" | "-h") => {
             println!(
-                "pislop-crowsnest [--waybar | --menu | {}]",
+                "pislop-crowsnest [--window | --waybar | --menu | {}]",
                 pages::PAGES.map(|p| p.0).join(" | ")
             );
             Ok(())

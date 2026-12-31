@@ -3,13 +3,14 @@
 
 # Crowsnest for Linux
 
-Waybar shows CPU and memory use, download and upload speeds and battery level. Click the figures or press
-`$mod+Shift+n` in Sway to open a searchable fuzzel menu. Choose a page, then Refresh for a new snapshot.
-Escape returns to the list and Escape again closes it.
+Open Crowsnest from the application launcher or click the figures in Waybar. Click an overview card or
+a sidebar item to browse. Detail pages support scrolling, text selection and filtering. The overview,
+network, processor, battery, agents, ports and sleep inhibitors refresh every five seconds. Use the
+refresh button on any page for a new snapshot. Closing the window leaves the bar running.
 
 ## Install
 
-Use Rust with edition 2024 and file locking support (1.89 or newer), Sway, Waybar, fuzzel, procps, coreutils and iproute2.
+Use Rust with edition 2024 and file locking support (1.89 or newer), Python 3 with PyGObject, GTK 4 and libadwaita 1.4 or newer, Sway, Waybar, procps, coreutils and iproute2.
 Git, Docker and systemd are needed only for their respective pages.
 
 1. From this folder run `scripts/build.sh`. With `--no-install` it stops after the release build, tests and headless Sway config check.
@@ -18,7 +19,7 @@ Git, Docker and systemd are needed only for their respective pages.
    "custom/crowsnest": {
      "exec": "~/.local/bin/pislop-crowsnest --waybar",
      "return-type": "json",
-     "on-click": "~/.local/bin/pislop-crowsnest --menu",
+     "on-click": "~/.local/bin/pislop-crowsnest --window",
      "exec-on-event": false,
      "restart-interval": 5
    }
@@ -27,7 +28,9 @@ Git, Docker and systemd are needed only for their respective pages.
    `include ~/.local/share/pislop-crowsnest/sway.conf` after setting `$mod` in Sway. Adjust the share path if using a custom XDG_DATA_HOME.
 4. Restart Waybar and reload Sway. Waybar runs the monitor. No login service is needed.
 
-For terminal use, run `~/.local/bin/pislop-crowsnest --help` for page names. With no arguments it samples for one second.
+For terminal use, run `~/.local/bin/pislop-crowsnest --help` for page names. With no arguments it opens the window.
+Use `overview` for a one-second sample or `--menu` for the optional fuzzel menu.
+After building, `python3 scripts/check-window.py` briefly opens a test window on the current display.
 To remove it, undo the config changes, restart Waybar, reload Sway and run `scripts/uninstall.sh`. History stays on disk.
 
 ## What it measures
