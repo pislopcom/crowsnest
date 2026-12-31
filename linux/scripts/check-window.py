@@ -27,4 +27,21 @@ window.report = "one\ntwo"
 window.search.set_text("two")
 window.render()
 assert window.text.get_buffer().get_char_count() == 3
+import tempfile
+with tempfile.TemporaryDirectory() as temp:
+    window.config = Path(temp) / "projects.json"
+    window.select(7)
+    window.save_roots([temp])
+    assert json.loads(window.config.read_text()) == [temp]
+    window.report = json.dumps([dict(folder=temp, detail="main", status="clean")])
+    window.render()
+    assert window.summary.get_label().startswith("1 project")
+    window.only.set_active(True)
+    window.save_roots([])
+    assert json.loads(window.config.read_text()) == []
+window.select(6)
+window.report = json.dumps([dict(name="Example", folder="/sample", detail="Codex",
+                                 status="Working", time=1767225600)])
+window.render()
+assert "1 working" in window.summary.get_label()
 window.close()

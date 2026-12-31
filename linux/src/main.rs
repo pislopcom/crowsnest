@@ -1,3 +1,4 @@
+mod agents;
 mod history;
 mod metrics;
 mod pages;
@@ -100,6 +101,14 @@ fn menu() -> io::Result<()> {
 }
 fn main() -> io::Result<()> {
     match env::args().nth(1).as_deref() {
+        Some("--agents-json") => {
+            println!("{}", serde_json::to_string(&agents::list()?)?);
+            Ok(())
+        }
+        Some("--projects-json") => {
+            println!("{}", serde_json::to_string(&pages::projects()?)?);
+            Ok(())
+        }
         Some("--waybar") => bar(),
         Some("--menu") => menu(),
         Some("--window") | None => {

@@ -1,4 +1,5 @@
 use crate::{history, metrics};
+use serde_json::{Value, json};
 use std::{env, fs, io, path::Path, process::Command};
 
 pub const PAGES: [(&str, &str); 12] = [
@@ -29,7 +30,7 @@ fn run(program: &str, args: &[&str]) -> io::Result<String> {
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim_end().into())
 }
-fn project(path: &Path) -> io::Result<String> {
+fn project(path: &Path) -> io::Result<Value> {
     let git = |args: &[&str]| {
         let out = Command::new("git")
             .current_dir(path)
@@ -42,21 +43,36 @@ fn project(path: &Path) -> io::Result<String> {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     };
     let status = git(&["status", "--porcelain=v2", "--branch", "--show-stash"])?;
+    Ok(parse_status(
+        path,
+        &status,
+        !git(&["remote"])?.trim().is_empty(),
+    ))
+}
+fn parse_status(path: &Path, status: &str, has_remote: bool) -> Value {
     let mut flags = vec![];
+    let branch = status
+        .lines()
+        .find_map(|l| l.strip_prefix("# branch.head "))
+        .unwrap_or("Unknown branch");
     if status.lines().any(|l| !l.starts_with('#')) {
         flags.push("uncommitted".to_owned())
     }
-    if git(&["remote"])?.trim().is_empty() {
+    if !has_remote {
         flags.push("no remote".into())
-    } else if !status.contains("# branch.upstream ") {
+    } else if !status.lines().any(|l| l.starts_with("# branch.upstream ")) {
         flags.push("no upstream".into())
     }
     for line in status.lines() {
         if let Some(ab) = line.strip_prefix("# branch.ab +")
-            && let Some((ahead, _)) = ab.split_once(' ')
-            && ahead != "0"
+            && let Some((ahead, behind)) = ab.split_once(" -")
         {
-            flags.push(format!("{ahead} ahead"))
+            if ahead != "0" {
+                flags.push(format!("{ahead} ahead"))
+            }
+            if behind != "0" {
+                flags.push(format!("{behind} behind"))
+            }
         }
         if let Some(n) = line.strip_prefix("# stash ") {
             flags.push(format!("{n} stashed"))
@@ -65,31 +81,51 @@ fn project(path: &Path) -> io::Result<String> {
     if flags.is_empty() {
         flags.push("clean".into())
     }
-    Ok(flags.join(", "))
+    json!({"folder":path,"detail":branch,"status":flags.join(", ")})
 }
-fn projects() -> io::Result<String> {
+pub fn projects() -> io::Result<Vec<Value>> {
+    let mut paths = std::collections::BTreeSet::new();
     let mut rows = vec![];
-    let roots = env::var_os("CROWSNEST_PROJECTS").ok_or_else(|| {
-        io::Error::other("Set CROWSNEST_PROJECTS to trusted folders separated by a colon")
-    })?;
+    let roots = env::var_os("CROWSNEST_PROJECTS").unwrap_or_default();
     for root in env::split_paths(&roots).filter(|p| p.is_absolute()) {
-        let children = fs::read_dir(&root)?
-            .flatten()
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-            .map(|e| e.path());
-        for path in std::iter::once(root).chain(children) {
-            if path.join(".git").exists() {
-                rows.push(format!(
-                    "{}   {}",
-                    path.display(),
-                    project(&path).unwrap_or_else(|e| e.to_string())
-                ))
+        if root.join(".git").exists() {
+            paths.insert(root.clone());
+        }
+        match fs::read_dir(&root) {
+            Ok(entries) => {
+                for entry in entries.flatten() {
+                    if entry.file_type().is_ok_and(|t| t.is_dir())
+                        && entry.path().join(".git").exists()
+                    {
+                        paths.insert(entry.path());
+                    }
+                }
+            }
+            Err(e) => {
+                rows.push(json!({"folder":root,"detail":e.to_string(),"status":"Unavailable"}))
             }
         }
     }
-    rows.sort();
-    rows.dedup();
-    Ok(rows.join("\n"))
+    for path in paths {
+        rows.push(project(&path).unwrap_or_else(
+            |e| json!({"folder":path,"detail":e.to_string(),"status":"Unavailable"}),
+        ));
+    }
+    rows.sort_by_key(|r| r["status"] == "clean");
+    Ok(rows)
+}
+fn report(rows: Vec<Value>) -> String {
+    rows.iter()
+        .map(|r| {
+            format!(
+                "{}   {}   {}",
+                r["detail"].as_str().unwrap_or_default(),
+                r["folder"].as_str().unwrap_or_default(),
+                r["status"].as_str().unwrap_or_default()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 pub fn keep(minutes: Option<u32>) -> io::Result<String> {
     let unit = "pislop-crowsnest-awake.service";
@@ -135,15 +171,8 @@ pub fn show(key: &str) -> io::Result<String> {
         "storage" => run("df", &["-h", "-x", "tmpfs", "-x", "devtmpfs"])?,
         "battery" => metrics::battery(true),
         "awake" => run("systemd-inhibit", &["--list", "--no-pager"])?,
-        "agents" => run(
-            "ps",
-            &["-u", &run("id", &["-u"])?, "-o", "pid=,comm=,etime=,stat="],
-        )?
-        .lines()
-        .filter(|l| matches!(l.split_whitespace().nth(1), Some("claude" | "codex")))
-        .collect::<Vec<_>>()
-        .join("\n"),
-        "projects" => projects()?,
+        "agents" => report(crate::agents::list()?),
+        "projects" => report(projects()?),
         "containers" => run(
             "docker",
             &[
@@ -168,6 +197,13 @@ pub fn show(key: &str) -> io::Result<String> {
 mod tests {
     use super::*;
     #[test]
+    fn tracking() {
+        let status = "# branch.head main\n# branch.upstream origin/main\n# branch.ab +3 -2\n# stash 1\n? new.txt";
+        let item = parse_status(Path::new("/sample"), status, true);
+        assert_eq!(item["detail"], "main");
+        assert_eq!(item["status"], "uncommitted, 3 ahead, 2 behind, 1 stashed");
+    }
+    #[test]
     fn local_project() {
         let path = env::temp_dir().join(format!("crowsnest-test-{}", std::process::id()));
         fs::create_dir(&path).unwrap();
@@ -179,9 +215,9 @@ mod tests {
                 .unwrap()
                 .success()
         );
-        assert_eq!(project(&path).unwrap(), "no remote");
+        assert_eq!(project(&path).unwrap()["status"], "no remote");
         fs::write(path.join("new.txt"), "sample").unwrap();
-        assert_eq!(project(&path).unwrap(), "uncommitted, no remote");
+        assert_eq!(project(&path).unwrap()["status"], "uncommitted, no remote");
         fs::remove_dir_all(path).unwrap();
     }
 }

@@ -45,11 +45,19 @@ To remove it, undo the config changes, restart Waybar, reload Sway and run `scri
   Battery includes watts and health when the driver supplies them.
 - Stay Awake lists inhibitors and can request 30 minutes or two hours through the systemd user manager.
   Stop the current timer before starting another. Closing the menu leaves the timer running.
-- Projects reads Git status for trusted absolute folders and their immediate subfolders. Set `CROWSNEST_PROJECTS`
-  to a colon-separated list in the environment of the process opening the menu. It checks the current branch against local tracking data.
-- Agents lists processes named claude or codex for your account. Containers lists Docker containers in the selected context.
+- Projects checks the folders you add and their immediate subfolders every 30 seconds while visible.
+  Only choose trusted locations. Git reads the current branch, local tracking counts, changes and stashes.
+  No fetch is performed. Click a repository to open its folder. The minus button only stops watching.
+  The window saves choices in `$XDG_CONFIG_HOME/pislop-crowsnest/projects.json` (default under `~/.config`).
+  For terminal use set `CROWSNEST_PROJECTS` to absolute paths separated by colons. This also seeds the window before the first save.
+- Agents reads live Claude session metadata from `~/.claude/sessions` and recent Codex sessions from
+  `$CODEX_HOME/sessions` (default under `~/.codex`). It checks the last seven UTC date folders for logs
+  modified in the last 12 hours. Codex activity is an estimate based on the last 256 KiB of events.
+  Ten minutes of silence makes an unfinished session inactive. A completed turn does not imply a closed window.
+  Click a session to open its working folder. Crowsnest does not display or save conversation text.
+- Containers lists Docker containers in the selected context.
 
-This first port lacks the [Mac app's](../README.md) alerts, session and plan tracking, automatic and lid-closed sleep controls,
+This first port lacks the [Mac app's](../README.md) alerts, plan tracking, automatic and lid-closed sleep controls,
 storage scans, container controls, per-app traffic and disk and battery history. It has no separate settings window.
 
 <p align="center"><a href="https://github.com/pislopcom"><img src="../docs/pislop-banner.gif" width="468" height="60" alt="Welcome to PiSlop: free Mac apps, 100% open source, 100% slop"></a></p>
