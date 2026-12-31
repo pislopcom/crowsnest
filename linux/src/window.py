@@ -13,12 +13,13 @@ import urllib.parse
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk, Gio
+from gi.repository import Adw, GLib, Gtk, Gio, Pango
 
 binary, pages = sys.argv[1], json.loads(sys.argv[2])
 icons = ["view-grid", "network-wired", "utilities-system-monitor", "drive-harddisk",
          "battery", "preferences-system-time", "system-run", "folder",
-         "package-x-generic", "network-server", "network-transmit-receive", "document-open-recent"]
+         "package-x-generic", "network-server", "network-transmit-receive", "document-open-recent",
+         "preferences-desktop"]
 vertical = Gtk.Orientation.VERTICAL
 
 
@@ -206,11 +207,15 @@ class Window(Adw.ApplicationWindow):
             button.connect("clicked", lambda _, a=arg: self.fetch("--awake-" + a))
             self.actions.append(button)
         body.append(self.actions)
-        self.in_bar = Gtk.Box(spacing=12)
-        self.in_bar.append(Gtk.Label(label="Show in the bar"))
-        self.bar_switch = Gtk.Switch(valign=Gtk.Align.CENTER)
-        self.in_bar.append(self.bar_switch)
-        body.append(self.in_bar)
+        self.choices = Gtk.Box(orientation=vertical, spacing=18)
+        self.bar_page = Gtk.ScrolledWindow(child=self.choices, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.preview = Gtk.Label(wrap=True, css_classes=["title-3"])
+        # Other fonts have other pictures at the same places as Font Awesome's icons.
+        fonts = Pango.AttrList()
+        fonts.insert(Pango.attr_family_new("Adwaita Sans, Cantarell, Font Awesome 7 Free, Font Awesome 6 Free, sans-serif"))
+        self.preview.set_attributes(fonts)
+        self.bar, self.bar_changed = None, False
+        body.append(self.bar_page)
         self.search = Gtk.SearchEntry(placeholder_text="Filter rows")
         self.search.connect("search-changed", lambda *_: self.render())
         body.append(self.search)
@@ -219,11 +224,6 @@ class Window(Adw.ApplicationWindow):
         self.scroll = Gtk.ScrolledWindow(child=self.text, vexpand=True, css_classes=["card"])
         body.append(self.scroll)
         self.config = Path(GLib.get_user_config_dir()) / "pislop-crowsnest" / "projects.json"
-        try:
-            self.bar_switch.set_active(json.loads(self.config.with_name("bar.json").read_text()).get("battery") is not False)
-        except (ValueError, OSError, AttributeError):
-            self.bar_switch.set_active(True)
-        self.bar_switch.connect("notify::active", self.save_bar)
         self.roots = [p for p in os.environ.get("CROWSNEST_PROJECTS", "").split(":") if p.startswith("/")]
         try:
             stored = json.loads(self.config.read_text())
@@ -270,22 +270,24 @@ class Window(Adw.ApplicationWindow):
         self.search.set_text("")
         self.dashboard.set_visible(self.page == "overview")
         self.actions.set_visible(self.page == "awake")
-        self.in_bar.set_visible(self.page == "battery")
-        self.search.set_visible(self.page != "overview")
+        self.bar_page.set_visible(self.page == "bar")
+        self.search.set_visible(self.page not in ("overview", "bar"))
         browse = self.page in ("agents", "projects")
-        self.scroll.set_visible(not browse and self.page != "overview")
+        self.scroll.set_visible(not browse and self.page not in ("overview", "bar"))
         self.tools.set_visible(browse)
         self.browser.set_visible(browse)
         self.browser.get_vadjustment().set_value(0)
         self.only.set_visible(self.page == "projects")
         self.add.set_visible(self.page == "projects")
+        if self.page == "bar":
+            self.load_bar()
         self.render()
         self.scroll.get_vadjustment().set_value(0)
         self.next_scan = GLib.get_monotonic_time() + 30000000
         self.fetch()
 
     def tick(self):
-        if self.page in ("overview", "network", "cpu", "battery", "agents", "ports", "awake"):
+        if self.page in ("overview", "network", "cpu", "battery", "agents", "ports", "awake", "bar"):
             self.fetch()
         if self.page == "projects" and GLib.get_monotonic_time() >= self.next_scan:
             self.next_scan = GLib.get_monotonic_time() + 30000000
@@ -328,6 +330,12 @@ class Window(Adw.ApplicationWindow):
             self.fetch()
             return
         self.title.set_subtitle(datetime.datetime.now().strftime("Updated %X") if ok else "Unavailable")
+        if key == "bar":
+            self.preview.set_label(message)
+            if self.bar_changed:
+                self.bar_changed = False
+                self.fetch()
+            return
         if key == "overview" and ok:
             disk = shutil.disk_usage("/")
             parts = re.split("   +", message)
@@ -384,8 +392,73 @@ class Window(Adw.ApplicationWindow):
             self.toast.add_toast(Adw.Toast(title=str(exc)))
             return False
 
-    def save_bar(self, *_):
-        self.save(self.config.with_name("bar.json"), {"battery": self.bar_switch.get_active()})
+    def load_bar(self):
+        try:
+            self.bar = json.loads(subprocess.check_output([binary, "--bar-json"], timeout=5))
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            self.bar = None
+            self.toast.add_toast(Adw.Toast(title=str(exc)))
+        self.show_bar()
+
+    def show_bar(self):
+        while child := self.choices.get_first_child():
+            self.choices.remove(child)
+        if not self.bar:
+            return
+        group = Adw.PreferencesGroup(title="Now in the bar")
+        group.add(inset(self.preview, 12))
+        self.choices.append(group)
+        group = Adw.PreferencesGroup(title="Figures", description="From left to right. With nothing on, the bar shows “Crowsnest”.")
+        self.choices.append(group)
+        rows = self.bar["items"]
+        names = {"memory": "cpu"}
+        symbols = dict(zip((key for key, _ in pages), icons))
+        for i, item in enumerate(rows):
+            row = Adw.ActionRow(title=item["title"], subtitle=item["about"])
+            row.add_prefix(Gtk.Image(icon_name=symbols[names.get(item["key"], item["key"])] + "-symbolic"))
+            for step, icon, tip in ((-1, "go-up", "Move up"), (1, "go-down", "Move down")):
+                button = Gtk.Button(icon_name=icon + "-symbolic", tooltip_text=tip, valign=Gtk.Align.CENTER,
+                                    css_classes=["flat"], sensitive=0 <= i + step < len(rows))
+                button.connect("clicked", lambda _, at=i, by=step: self.move_item(at, by))
+                row.add_suffix(button)
+            switch = Gtk.Switch(active=item["on"], valign=Gtk.Align.CENTER)
+            switch.connect("notify::active", lambda s, _, chosen=item: self.change_bar(chosen, "on", s.get_active()))
+            row.add_suffix(switch)
+            row.set_activatable_widget(switch)
+            group.add(row)
+        group = Adw.PreferencesGroup(title="Style")
+        self.choices.append(group)
+        for key, title, about, options in [
+                ("labels", "Labels", "Icons need Font Awesome in Waybar’s font list",
+                 [("words", "Words"), ("icons", "Icons"), ("none", "None")]),
+                ("speed", "Network speed", "", [("full", "11.5 KiB/s"), ("compact", "11.5K")])]:
+            row = Adw.ComboRow(title=title, subtitle=about, model=Gtk.StringList.new([o[1] for o in options]))
+            values = [o[0] for o in options]
+            row.set_selected(values.index(self.bar[key]))
+            row.connect("notify::selected", lambda r, _, k=key, v=values: self.change_bar(self.bar, k, v[r.get_selected()]))
+            group.add(row)
+
+    def move_item(self, at, by):
+        rows = self.bar["items"]
+        rows[at], rows[at + by] = rows[at + by], rows[at]
+        self.save_bar()
+        # Not while the button that is being removed still handles its click. Keep the place in the list.
+        place = self.bar_page.get_vadjustment().get_value()
+        def redraw():
+            self.show_bar()
+            GLib.idle_add(self.bar_page.get_vadjustment().set_value, place)
+        GLib.idle_add(redraw)
+
+    def change_bar(self, target, key, value):
+        target[key] = value
+        self.save_bar()
+
+    def save_bar(self):
+        if self.save(self.config.with_name("bar.json"), dict(
+                items=[("+" if i["on"] else "-") + i["key"] for i in self.bar["items"]],
+                labels=self.bar["labels"], speed=self.bar["speed"])):
+            self.bar_changed = "bar" in self.pending
+            self.fetch()
 
     def save_roots(self, roots):
         if not self.save(self.config, roots):
@@ -587,8 +660,15 @@ class Window(Adw.ApplicationWindow):
 
 
 def activate(app):
-    window = app.get_active_window() or Window(app)
-    window.present()
+    if window := app.get_active_window():
+        window.present()
+        # By default Sway doesn't bring a window forward when its app asks.
+        try:
+            subprocess.Popen(["swaymsg", "-q", f"[app_id=\"{app.get_application_id()}\"] focus"])
+        except OSError:
+            pass
+        return
+    Window(app).present()
 
 
 app = Adw.Application(application_id="com.pislop.crowsnest")

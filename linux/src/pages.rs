@@ -1,8 +1,12 @@
 use crate::{history, metrics};
 use serde_json::{Value, json};
-use std::{env, fs, io, path::Path, process::Command};
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
-pub const PAGES: [(&str, &str); 12] = [
+pub const PAGES: [(&str, &str); 13] = [
     ("overview", "Overview"),
     ("network", "Network"),
     ("cpu", "Processor & Memory"),
@@ -15,9 +19,21 @@ pub const PAGES: [(&str, &str); 12] = [
     ("ports", "Ports"),
     ("data", "Data Use"),
     ("history", "History"),
+    ("bar", "Menu Bar"),
 ];
 
-fn run(program: &str, args: &[&str]) -> io::Result<String> {
+pub const AWAKE: &str = "pislop-crowsnest-awake.service";
+
+/// A file in Crowsnest's folder for settings.
+pub fn config(name: &str) -> io::Result<PathBuf> {
+    let folder = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".config")))
+        .ok_or(io::ErrorKind::NotFound)?;
+    Ok(folder.join("pislop-crowsnest").join(name))
+}
+pub fn run(program: &str, args: &[&str]) -> io::Result<String> {
     let out = Command::new(program)
         .args(args)
         .output()
@@ -86,8 +102,16 @@ fn parse_status(path: &Path, status: &str, has_remote: bool) -> Value {
 pub fn projects() -> io::Result<Vec<Value>> {
     let mut paths = std::collections::BTreeSet::new();
     let mut rows = vec![];
-    let roots = env::var_os("CROWSNEST_PROJECTS").unwrap_or_default();
-    for root in env::split_paths(&roots).filter(|p| p.is_absolute()) {
+    // Without the variable, the folders added in the window.
+    let roots: Vec<PathBuf> = match env::var_os("CROWSNEST_PROJECTS") {
+        Some(roots) => env::split_paths(&roots).collect(),
+        None => config("projects.json")
+            .and_then(fs::read_to_string)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default(),
+    };
+    for root in roots.into_iter().filter(|p| p.is_absolute()) {
         if root.join(".git").exists() {
             paths.insert(root.clone());
         }
@@ -128,7 +152,6 @@ fn report(rows: Vec<Value>) -> String {
         .join("\n")
 }
 pub fn keep(minutes: Option<u32>) -> io::Result<String> {
-    let unit = "pislop-crowsnest-awake.service";
     if let Some(n) = minutes {
         run(
             "systemd-run",
@@ -136,7 +159,7 @@ pub fn keep(minutes: Option<u32>) -> io::Result<String> {
                 "--user",
                 "--collect",
                 "--unit",
-                unit,
+                AWAKE,
                 "systemd-inhibit",
                 "--what=idle:sleep",
                 "--why=Crowsnest",
@@ -148,7 +171,7 @@ pub fn keep(minutes: Option<u32>) -> io::Result<String> {
             "Requested {n} minutes. Check Stay Awake for active inhibitors."
         ))
     } else {
-        run("systemctl", &["--user", "stop", unit])?;
+        run("systemctl", &["--user", "stop", AWAKE])?;
         Ok("Stopped".into())
     }
 }
@@ -183,6 +206,7 @@ pub fn show(key: &str) -> io::Result<String> {
             ],
         )?,
         "ports" => run("ss", &["-lntup"])?,
+        "bar" => crate::bar::preview()?,
         "data" | "history" => history::show(key == "data")?,
         _ => return Err(io::Error::other("Unknown page. Use --help for the list.")),
     };

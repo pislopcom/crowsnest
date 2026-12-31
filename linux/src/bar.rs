@@ -1,0 +1,359 @@
+use crate::{
+    agents, history,
+    metrics::{self, Sample, delta},
+    pages,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, Write},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+struct Item {
+    key: &'static str,
+    title: &'static str,
+    about: &'static str,
+    word: &'static str,
+    icon: &'static str, // Font Awesome
+    seconds: u64,       // Between readings in the background. 0: read with the bar itself
+}
+const fn item(
+    key: &'static str,
+    title: &'static str,
+    about: &'static str,
+    word: &'static str,
+    icon: &'static str,
+    seconds: u64,
+) -> Item {
+    Item {
+        key,
+        title,
+        about,
+        word,
+        icon,
+        seconds,
+    }
+}
+const ITEMS: [Item; 10] = [
+    item("cpu", "Processor", "Load", "CPU", "\u{f2db}", 0),
+    item("memory", "Memory", "Used", "RAM", "\u{f538}", 0),
+    item("network", "Network", "Download and upload speed", "", "", 0),
+    item("battery", "Battery", "Charge", "BAT", "\u{f240}", 0),
+    item(
+        "storage",
+        "Storage",
+        "Free space on the root disk",
+        "DISK",
+        "\u{f0a0}",
+        60,
+    ),
+    item(
+        "awake",
+        "Stay Awake",
+        "Only while Crowsnest’s timer runs",
+        "AWAKE",
+        "\u{f0f4}",
+        5,
+    ),
+    item(
+        "agents",
+        "Agents",
+        "How many are working",
+        "AGENTS",
+        "\u{f544}",
+        5,
+    ),
+    item(
+        "projects",
+        "Projects",
+        "How many have loose ends",
+        "GIT",
+        "\u{f126}",
+        300,
+    ),
+    item(
+        "containers",
+        "Containers",
+        "How many are running",
+        "DOCKER",
+        "\u{f1b2}",
+        30,
+    ),
+    item(
+        "ports",
+        "Ports",
+        "How many are in use",
+        "PORTS",
+        "\u{f1e6}",
+        30,
+    ),
+];
+const FIRST: [&str; 4] = ["cpu", "memory", "network", "battery"];
+type Values = BTreeMap<&'static str, String>;
+
+/// What the bar shows, in order. Saved by the Menu Bar page as "+cpu", "-memory" and so on.
+pub struct Settings {
+    items: Vec<(&'static Item, bool)>,
+    labels: &'static str,
+    speed: &'static str,
+}
+impl Settings {
+    fn parse(text: &str) -> Self {
+        let saved: Value = serde_json::from_str(text).unwrap_or_default();
+        let pick = |key: &str, options: [&'static str; 3]| {
+            options
+                .into_iter()
+                .find(|o| saved[key] == *o)
+                .unwrap_or(options[0])
+        };
+        let mut items: Vec<(&Item, bool)> = vec![];
+        let chosen = saved["items"].as_array();
+        for entry in chosen.into_iter().flatten().filter_map(Value::as_str) {
+            let on = entry.starts_with('+');
+            if let Some(item) = ITEMS
+                .iter()
+                .find(|i| entry.strip_prefix(['+', '-']) == Some(i.key))
+                && !items.iter().any(|(i, _)| i.key == item.key)
+            {
+                items.push((item, on))
+            }
+        }
+        for item in &ITEMS {
+            if !items.iter().any(|(i, _)| i.key == item.key) {
+                // Up to 0.7.0 the file only had a switch for the battery.
+                let on = chosen.is_none()
+                    && FIRST.contains(&item.key)
+                    && !(item.key == "battery" && saved["battery"] == false);
+                items.push((item, on))
+            }
+        }
+        Self {
+            items,
+            labels: pick("labels", ["words", "icons", "none"]),
+            speed: pick("speed", ["full", "compact", "full"]),
+        }
+    }
+    fn on(&self) -> impl Iterator<Item = &'static Item> {
+        self.items.iter().filter(|(_, on)| *on).map(|(i, _)| *i)
+    }
+    fn text(&self, values: &Values) -> String {
+        let parts: Vec<String> = self
+            .on()
+            .filter_map(|item| {
+                let value = values.get(item.key).filter(|v| !v.is_empty())?;
+                let label = match self.labels {
+                    "words" => item.word,
+                    "icons" => item.icon,
+                    _ => "",
+                };
+                Some(format!("{label} {value}").trim().to_owned())
+            })
+            .collect();
+        // Never empty: Waybar would hide it, and there would be nothing left to click.
+        if parts.is_empty() {
+            return "Crowsnest".into();
+        }
+        parts.join("   ")
+    }
+    fn tooltip(&self, values: &Values) -> String {
+        let mut rows: Vec<String> = self
+            .on()
+            .filter_map(|i| {
+                let value = values.get(i.key).filter(|v| !v.is_empty())?;
+                Some(format!("{} · {}: {value}", i.title, i.about))
+            })
+            .collect();
+        rows.push("Click to open, right-click for Claude and Codex usage".into());
+        rows.join("\n")
+    }
+}
+fn read_settings() -> String {
+    pages::config("bar.json")
+        .and_then(fs::read_to_string)
+        .unwrap_or_default()
+}
+fn speed(bytes: u64, compact: bool) -> String {
+    let text = metrics::size(bytes);
+    match text.split_once(' ') {
+        Some((number, unit)) if compact => format!("{number}{}", &unit[..1]),
+        _ => text + "/s",
+    }
+}
+fn quick(last: &Sample, now: &Sample, settings: &Settings) -> Values {
+    let f = now.figures(last, &delta(&last.net, &now.net));
+    let compact = settings.speed == "compact";
+    Values::from([
+        ("cpu", format!("{}%", f.cpu)),
+        ("memory", format!("{}%", f.memory)),
+        (
+            "network",
+            format!("↓ {}   ↑ {}", speed(f.down, compact), speed(f.up, compact)),
+        ),
+        ("battery", now.battery.replace("BAT ", "")),
+    ])
+}
+fn slow(key: &str) -> io::Result<String> {
+    let lines = |text: String| text.lines().filter(|l| !l.is_empty()).count().to_string();
+    let count = |rows: Vec<Value>, wanted: fn(&Value) -> bool| {
+        rows.iter()
+            .filter(|r| wanted(&r["status"]))
+            .count()
+            .to_string()
+    };
+    Ok(match key {
+        "storage" => {
+            let free = pages::run("df", &["-B1", "--output=avail", "/"])?;
+            let bytes = free.lines().last().and_then(|l| l.trim().parse().ok());
+            metrics::size(bytes.ok_or(io::ErrorKind::InvalidData)?)
+        }
+        // It fails when the timer is off.
+        "awake" => pages::run("systemctl", &["--user", "is-active", pages::AWAKE])
+            .map_or(String::new(), |_| "on".into()),
+        "agents" => count(agents::list()?, |s| s == "Working"),
+        "projects" => count(pages::projects()?, |s| s != "clean"),
+        "containers" => lines(pages::run("docker", &["ps", "-q"])?),
+        _ => ports(&pages::run("ss", &["-Hlntu"])?).to_string(),
+    })
+}
+fn ports(text: &str) -> usize {
+    text.lines()
+        .filter_map(|l| l.split_whitespace().nth(4)?.rsplit_once(':'))
+        .map(|(_, port)| port)
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+}
+fn unknown(result: io::Result<String>) -> String {
+    result.unwrap_or_else(|_| "–".into())
+}
+
+/// For the Menu Bar page.
+pub fn describe() -> Value {
+    let settings = Settings::parse(&read_settings());
+    let items: Vec<Value> = settings
+        .items
+        .iter()
+        .map(|(i, on)| json!({"key":i.key,"title":i.title,"about":i.about,"on":on}))
+        .collect();
+    json!({"items":items,"labels":settings.labels,"speed":settings.speed})
+}
+/// What the bar shows now.
+pub fn preview() -> io::Result<String> {
+    let settings = Settings::parse(&read_settings());
+    let last = Sample::read()?;
+    thread::sleep(Duration::from_millis(500));
+    let mut values = quick(&last, &Sample::read()?, &settings);
+    for item in settings.on().filter(|i| i.seconds > 0) {
+        values.insert(item.key, unknown(slow(item.key)));
+    }
+    Ok(settings.text(&values))
+}
+pub fn run() -> io::Result<()> {
+    let mut recorder = history::Recorder::open()
+        .inspect_err(|e| eprintln!("History unavailable: {e}"))
+        .ok();
+    let mut last = Sample::read()?;
+    let mut saved = read_settings();
+    let mut found = Values::new();
+    // When each figure is due again. None: it is being read, and a program that hangs holds up nothing else.
+    let mut due: BTreeMap<&str, Option<Instant>> = BTreeMap::new();
+    let (sender, receiver) = mpsc::channel();
+    let mut seconds = 1;
+    loop {
+        // A new choice, or a figure that was still missing, shows within a second.
+        for _ in 0..seconds {
+            thread::sleep(Duration::from_secs(1));
+            let text = read_settings();
+            let changed = text != saved;
+            saved = text;
+            let mut first = false;
+            for (item, value) in receiver.try_iter() {
+                let item: &'static Item = item;
+                first |= found.insert(item.key, value).is_none();
+                due.insert(
+                    item.key,
+                    Some(Instant::now() + Duration::from_secs(item.seconds)),
+                );
+            }
+            if changed || first {
+                break;
+            }
+        }
+        seconds = 5;
+        let settings = Settings::parse(&saved);
+        for item in settings.on().filter(|i| i.seconds > 0) {
+            if due
+                .get(item.key)
+                .is_none_or(|t| t.is_some_and(|t| t <= Instant::now()))
+            {
+                due.insert(item.key, None);
+                let sender = sender.clone();
+                thread::spawn(move || sender.send((item, unknown(slow(item.key)))));
+            }
+        }
+        let now = Sample::read()?;
+        if let Some(writer) = &mut recorder
+            && let Err(e) = writer.record(&delta(&last.net, &now.net))
+        {
+            eprintln!("History write failed: {e}")
+        }
+        let mut values = quick(&last, &now, &settings);
+        values.extend(found.clone());
+        writeln!(
+            io::stdout().lock(),
+            "{}",
+            json!({"text":settings.text(&values),"tooltip":settings.tooltip(&values)})
+        )?;
+        last = now;
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn on(text: &str) -> Vec<&str> {
+        Settings::parse(text).on().map(|i| i.key).collect()
+    }
+    #[test]
+    fn choices() {
+        for untouched in ["", "broken", "[]", "{}", r#"{"battery": true}"#] {
+            assert_eq!(on(untouched), FIRST);
+        }
+        assert_eq!(on(r#"{"battery": false}"#), ["cpu", "memory", "network"]);
+        let text = r#"{"items": ["+agents", "-cpu", "+cpu", "+nothing", 3, "+memory", "ports"]}"#;
+        assert_eq!(on(text), ["agents", "memory"]);
+        assert_eq!(Settings::parse(text).items.len(), ITEMS.len());
+        assert!(on(r#"{"items": []}"#).is_empty());
+    }
+    #[test]
+    fn texts() {
+        let values = Values::from([
+            ("agents", "2".into()),
+            ("cpu", "7%".into()),
+            ("awake", "".into()),
+        ]);
+        let text = |labels: &str| {
+            Settings::parse(
+                &json!({"items":["+agents","+awake","+ports","+cpu"],"labels":labels}).to_string(),
+            )
+            .text(&values)
+        };
+        assert_eq!(text("words"), "AGENTS 2   CPU 7%");
+        assert_eq!(text("icons"), "\u{f544} 2   \u{f2db} 7%");
+        assert_eq!(text("none"), "2   7%");
+        assert_eq!(
+            Settings::parse(r#"{"items":[]}"#).text(&values),
+            "Crowsnest"
+        );
+        assert_eq!(speed(11776, true), "11.5K");
+        assert_eq!(speed(11776, false), "11.5 KiB/s");
+        assert_eq!(
+            ports(
+                "tcp LISTEN 0 1 0.0.0.0:22 0.0.0.0:*\ntcp LISTEN 0 1 [::]:22 [::]:*\nudp UNCONN 0 0 *:53 *:*"
+            ),
+            2
+        );
+    }
+}

@@ -7,6 +7,7 @@ Open Crowsnest from the application launcher or click the figures in Waybar. Cli
 a sidebar item to browse. Detail pages support scrolling, text selection and filtering. The overview,
 network, processor, battery, agents, ports and sleep inhibitors refresh every five seconds. Use the
 refresh button on any page for a new snapshot. Closing the window leaves the bar running.
+Opening Crowsnest again brings its window forward, also from another workspace.
 
 Right-click the figures to see how much of your Claude Code and Codex plans you’ve used and when the limits reset.
 Click beside the popup, press Esc or right-click again to close it.
@@ -47,8 +48,6 @@ To remove it, undo the config changes, restart Waybar, reload Sway and run `scri
 - Network shows addresses and link counters. Ports lists listening sockets and the owners visible to your account.
   Processor & Memory ranks processes by lifetime CPU percentage and resident memory. Storage lists mounted filesystems.
   Battery includes watts and health when the driver supplies them.
-  Its **Show in the bar** switch hides the battery from Waybar, for bars that already show it. The choice is saved in
-  `$XDG_CONFIG_HOME/pislop-crowsnest/bar.json`, and the bar follows within five seconds.
 - Stay Awake lists inhibitors and can request 30 minutes or two hours through the systemd user manager.
   Stop the current timer before starting another. Closing the menu leaves the timer running.
 - Projects checks the folders you add and their immediate subfolders every 30 seconds while visible.
@@ -56,6 +55,7 @@ To remove it, undo the config changes, restart Waybar, reload Sway and run `scri
   No fetch is performed. Click a repository to open its folder. The minus button only stops watching.
   The window saves choices in `$XDG_CONFIG_HOME/pislop-crowsnest/projects.json` (default under `~/.config`).
   For terminal use set `CROWSNEST_PROJECTS` to absolute paths separated by colons. This also seeds the window before the first save.
+  Without it, the terminal and the bar use the folders saved by the window.
 - Agents reads live Claude session metadata from `~/.claude/sessions` and recent Codex sessions from
   `$CODEX_HOME/sessions` (default under `~/.codex`). It checks the last seven UTC date folders for logs
   modified in the last 12 hours. Codex activity is an estimate based on the last 256 KiB of events.
@@ -73,6 +73,11 @@ To remove it, undo the config changes, restart Waybar, reload Sway and run `scri
 - Plan usage comes from `claude -p /usage` and `codex app-server`, using their existing sign-ins. It is read when the
   popup opens, at most once a minute unless you press Refresh. The last figures stay in `$XDG_RUNTIME_DIR` until you log out.
   With `gtk4-layer-shell` the popup opens under the pointer, beside the bar. Without it, it is an ordinary small window.
+- Menu Bar chooses what Waybar shows and in what order: processor, memory, network, battery, free disk space, the Stay Awake timer,
+  working agents, projects with loose ends, running containers and ports in use. Labels can be words, icons or none, and the
+  network speed can be short. The bar follows within a few seconds. Icons need Font Awesome in the font list of Waybar's stylesheet.
+  Only figures that are on are read: Git projects every five minutes, the disk every minute, containers and ports every 30 seconds.
+  The choice is saved in `$XDG_CONFIG_HOME/pislop-crowsnest/bar.json`. `pislop-crowsnest bar` prints what the bar would show.
 - Containers lists Docker containers in the selected context.
 
 This first port lacks the [Mac app's](../README.md) alerts, automatic and lid-closed sleep controls,

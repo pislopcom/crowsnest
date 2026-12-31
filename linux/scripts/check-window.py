@@ -23,7 +23,7 @@ for index, (key, title) in enumerate(titles):
     window.select(index)
     assert window.page == key
     assert window.actions.get_visible() == (key == "awake")
-    assert window.in_bar.get_visible() == (key == "battery")
+    assert window.bar_page.get_visible() == (key == "bar")
 window.report = "one\ntwo"
 window.search.set_text("two")
 window.render()
@@ -31,9 +31,14 @@ assert window.text.get_buffer().get_char_count() == 3
 import tempfile
 with tempfile.TemporaryDirectory() as temp:
     window.config = Path(temp) / "projects.json"
-    for shown in (not window.bar_switch.get_active(), window.bar_switch.get_active()):
-        window.bar_switch.set_active(shown)
-        assert json.loads((Path(temp) / "bar.json").read_text()) == {"battery": shown}
+    window.select(12)
+    before = [i["key"] for i in window.bar["items"]]
+    window.move_item(0, 1)
+    window.change_bar(window.bar["items"][0], "on", True)
+    window.change_bar(window.bar, "labels", "icons")
+    saved = json.loads((Path(temp) / "bar.json").read_text())
+    assert [i[1:] for i in saved["items"]] == [before[1], before[0], *before[2:]]
+    assert saved["items"][0][0] == "+" and saved["labels"] == "icons"
     window.select(7)
     window.save_roots([temp])
     assert json.loads(window.config.read_text()) == [temp]

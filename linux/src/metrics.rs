@@ -120,6 +120,12 @@ pub fn size(bytes: u64) -> String {
     }
     unreachable!()
 }
+pub struct Figures {
+    pub cpu: u64,
+    pub memory: u64,
+    pub down: u64,
+    pub up: u64,
+}
 impl Sample {
     pub fn read() -> io::Result<Self> {
         Ok(Self {
@@ -131,7 +137,7 @@ impl Sample {
             battery: battery(false),
         })
     }
-    pub fn summary(&self, last: &Self, traffic: &Traffic) -> String {
+    pub fn figures(&self, last: &Self, traffic: &Traffic) -> Figures {
         let ticks = self.cpu[0].saturating_sub(last.cpu[0]);
         let busy = ticks.saturating_sub(self.cpu[1].saturating_sub(last.cpu[1]));
         let cpu = (100 * busy).checked_div(ticks).unwrap_or(0);
@@ -145,20 +151,28 @@ impl Sample {
         };
         let has_device = traffic.keys().any(|name| physical(name));
         let rate = |i: usize| {
-            size(
-                (traffic
-                    .iter()
-                    .filter(|(name, _)| !has_device || physical(name))
-                    .map(|(_, v)| v[i])
-                    .sum::<u64>() as f64
-                    / seconds) as u64,
-            )
+            (traffic
+                .iter()
+                .filter(|(name, _)| !has_device || physical(name))
+                .map(|(_, v)| v[i])
+                .sum::<u64>() as f64
+                / seconds) as u64
         };
+        Figures {
+            cpu,
+            memory: self.memory,
+            down: rate(0),
+            up: rate(1),
+        }
+    }
+    pub fn summary(&self, last: &Self, traffic: &Traffic) -> String {
+        let f = self.figures(last, traffic);
         format!(
-            "CPU {cpu}%   RAM {}%   ↓ {}/s   ↑ {}/s   {}",
-            self.memory,
-            rate(0),
-            rate(1),
+            "CPU {}%   RAM {}%   ↓ {}/s   ↑ {}/s   {}",
+            f.cpu,
+            f.memory,
+            size(f.down),
+            size(f.up),
             self.battery
         )
         .trim_end()
