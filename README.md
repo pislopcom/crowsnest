@@ -3,6 +3,8 @@
 
 # Crowsnest
 
+[Linux with Sway and Waybar](linux/README.md) has its own build and a smaller set of tools.
+
 One macOS app that keeps an eye on everything: a window with a page per tool, and one small panel in the menu bar.
 Right-click or Control-click the menu bar item to see how much of your Claude Code and Codex plans you’ve used and when the limits reset.
 Closing the window leaves Crowsnest in the menu bar. In Settings (⌘,) you choose which tools show a figure there, in what order, and what you want to be notified about.
