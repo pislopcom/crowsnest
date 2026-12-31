@@ -8,6 +8,9 @@ a sidebar item to browse. Detail pages support scrolling, text selection and fil
 network, processor, battery, agents, ports and sleep inhibitors refresh every five seconds. Use the
 refresh button on any page for a new snapshot. Closing the window leaves the bar running.
 
+Right-click the figures to see how much of your Claude Code and Codex plans you’ve used and when the limits reset.
+Click beside the popup, press Esc or right-click again to close it.
+
 ## Install
 
 Use Rust with edition 2024 and file locking support (1.89 or newer), Python 3 with PyGObject, GTK 4 and libadwaita 1.4 or newer, Sway, Waybar, procps, coreutils and iproute2.
@@ -20,6 +23,7 @@ Git, Docker and systemd are needed only for their respective pages.
      "exec": "~/.local/bin/pislop-crowsnest --waybar",
      "return-type": "json",
      "on-click": "~/.local/bin/pislop-crowsnest --window",
+     "on-click-right": "~/.local/bin/pislop-crowsnest --usage",
      "exec-on-event": false,
      "restart-interval": 5
    }
@@ -43,6 +47,8 @@ To remove it, undo the config changes, restart Waybar, reload Sway and run `scri
 - Network shows addresses and link counters. Ports lists listening sockets and the owners visible to your account.
   Processor & Memory ranks processes by lifetime CPU percentage and resident memory. Storage lists mounted filesystems.
   Battery includes watts and health when the driver supplies them.
+  Its **Show in the bar** switch hides the battery from Waybar, for bars that already show it. The choice is saved in
+  `$XDG_CONFIG_HOME/pislop-crowsnest/bar.json`, and the bar follows within five seconds.
 - Stay Awake lists inhibitors and can request 30 minutes or two hours through the systemd user manager.
   Stop the current timer before starting another. Closing the menu leaves the timer running.
 - Projects checks the folders you add and their immediate subfolders every 30 seconds while visible.
@@ -62,9 +68,12 @@ To remove it, undo the config changes, restart Waybar, reload Sway and run `scri
   session name in the window title to find the window. If necessary, choose from the running Ghostty windows.
   Crowsnest remembers that choice while both windows stay open. Tab selection needs Ghostty’s GTK action.
   Crowsnest does not display or save conversation text.
+- Plan usage comes from `claude -p /usage` and `codex app-server`, using their existing sign-ins. It is read when the
+  popup opens, at most once a minute unless you press Refresh. The last figures stay in `$XDG_RUNTIME_DIR` until you log out.
+  With `gtk4-layer-shell` the popup opens under the pointer, beside the bar. Without it, it is an ordinary small window.
 - Containers lists Docker containers in the selected context.
 
-This first port lacks the [Mac app's](../README.md) alerts, plan tracking, automatic and lid-closed sleep controls,
+This first port lacks the [Mac app's](../README.md) alerts, automatic and lid-closed sleep controls,
 storage scans, container controls, per-app traffic and disk and battery history. It has no separate settings window.
 
 <p align="center"><a href="https://github.com/pislopcom"><img src="../docs/pislop-banner.gif" width="468" height="60" alt="Welcome to PiSlop: free Mac apps, 100% open source, 100% slop"></a></p>

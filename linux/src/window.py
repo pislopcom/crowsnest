@@ -176,6 +176,11 @@ class Window(Adw.ApplicationWindow):
             button.connect("clicked", lambda _, a=arg: self.fetch("--awake-" + a))
             self.actions.append(button)
         body.append(self.actions)
+        self.in_bar = Gtk.Box(spacing=12)
+        self.in_bar.append(Gtk.Label(label="Show in the bar"))
+        self.bar_switch = Gtk.Switch(valign=Gtk.Align.CENTER)
+        self.in_bar.append(self.bar_switch)
+        body.append(self.in_bar)
         self.search = Gtk.SearchEntry(placeholder_text="Filter rows")
         self.search.connect("search-changed", lambda *_: self.render())
         body.append(self.search)
@@ -184,6 +189,11 @@ class Window(Adw.ApplicationWindow):
         self.scroll = Gtk.ScrolledWindow(child=self.text, vexpand=True, css_classes=["card"])
         body.append(self.scroll)
         self.config = Path(GLib.get_user_config_dir()) / "pislop-crowsnest" / "projects.json"
+        try:
+            self.bar_switch.set_active(json.loads(self.config.with_name("bar.json").read_text()).get("battery") is not False)
+        except (ValueError, OSError, AttributeError):
+            self.bar_switch.set_active(True)
+        self.bar_switch.connect("notify::active", self.save_bar)
         self.roots = [p for p in os.environ.get("CROWSNEST_PROJECTS", "").split(":") if p.startswith("/")]
         try:
             stored = json.loads(self.config.read_text())
@@ -230,6 +240,7 @@ class Window(Adw.ApplicationWindow):
         self.search.set_text("")
         self.dashboard.set_visible(self.page == "overview")
         self.actions.set_visible(self.page == "awake")
+        self.in_bar.set_visible(self.page == "battery")
         self.search.set_visible(self.page != "overview")
         browse = self.page in ("agents", "projects")
         self.scroll.set_visible(not browse and self.page != "overview")
@@ -333,13 +344,21 @@ class Window(Adw.ApplicationWindow):
         elif path not in self.roots:
             self.save_roots(self.roots + [path])
 
-    def save_roots(self, roots):
+    def save(self, path, value):
         try:
-            self.config.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            Gio.File.new_for_path(str(self.config)).replace_contents(
-                json.dumps(roots).encode(), None, False, Gio.FileCreateFlags.PRIVATE, None)
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            Gio.File.new_for_path(str(path)).replace_contents(
+                json.dumps(value).encode(), None, False, Gio.FileCreateFlags.PRIVATE, None)
+            return True
         except (GLib.Error, OSError) as exc:
             self.toast.add_toast(Adw.Toast(title=str(exc)))
+            return False
+
+    def save_bar(self, *_):
+        self.save(self.config.with_name("bar.json"), {"battery": self.bar_switch.get_active()})
+
+    def save_roots(self, roots):
+        if not self.save(self.config, roots):
             return
         self.roots = roots
         if self.page == "projects":
@@ -508,4 +527,11 @@ def activate(app):
 
 app = Adw.Application(application_id="com.pislop.crowsnest")
 app.connect("activate", activate)
+show_page = Gio.SimpleAction.new("page", GLib.VariantType.new("s"))
+show_page.connect("activate", lambda _, key: app.get_active_window() and app.get_active_window().select(
+    next((i for i, page in enumerate(pages) if page[0] == key.unpack()), 0)))
+app.add_action(show_page)
+app.register()
+if app.get_is_remote() and os.getenv("CROWSNEST_PAGE"):
+    app.activate_action("page", GLib.Variant("s", os.environ["CROWSNEST_PAGE"]))
 app.run([])

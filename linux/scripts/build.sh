@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 python3 -c 'import gi; gi.require_version("Gtk", "4.0"); gi.require_version("Adw", "1"); from gi.repository import Adw, Gtk'
+python3 scripts/check-usage.py
 cargo test --release --locked --quiet
 cargo build --release --locked
 runtime=$(mktemp -d)

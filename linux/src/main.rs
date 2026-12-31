@@ -4,8 +4,9 @@ mod metrics;
 mod pages;
 use metrics::{Sample, delta};
 use std::{
-    env,
+    env, fs,
     io::{self, Write},
+    path::PathBuf,
     process::{Command, Stdio},
     thread,
     time::Duration,
@@ -17,7 +18,16 @@ fn sample_once() -> io::Result<String> {
     let now = Sample::read()?;
     Ok(now.summary(&last, &delta(&last.net, &now.net)))
 }
+// Written by the switch on the Battery page. Without the file, the bar shows it.
+fn hides_battery(settings: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(settings).is_ok_and(|v| v["battery"] == false)
+}
 fn bar() -> io::Result<()> {
+    let settings = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(".config"))
+        .join("pislop-crowsnest/bar.json");
     let mut recorder = history::Recorder::open()
         .inspect_err(|e| eprintln!("History unavailable: {e}"))
         .ok();
@@ -26,7 +36,10 @@ fn bar() -> io::Result<()> {
     loop {
         thread::sleep(Duration::from_secs(delay));
         delay = 5;
-        let now = Sample::read()?;
+        let mut now = Sample::read()?;
+        if fs::read_to_string(&settings).is_ok_and(|s| hides_battery(&s)) {
+            now.battery.clear()
+        }
         let traffic = delta(&last.net, &now.net);
         if let Some(writer) = &mut recorder
             && let Err(e) = writer.record(&traffic)
@@ -37,7 +50,7 @@ fn bar() -> io::Result<()> {
         writeln!(
             io::stdout().lock(),
             "{}",
-            serde_json::json!({"text":text,"tooltip":"Crowsnest · Click to open"})
+            serde_json::json!({"text":text,"tooltip":"Crowsnest · Click to open, right-click for Claude and Codex usage"})
         )?;
         last = now;
     }
@@ -119,12 +132,19 @@ fn main() -> io::Result<()> {
                 .arg(serde_json::to_string(&pages::PAGES)?)
                 .exec())
         }
+        Some("--usage") => {
+            use std::os::unix::process::CommandExt;
+            Err(Command::new("python3")
+                .args(["-c", include_str!("usage.py")])
+                .arg(env::current_exe()?)
+                .exec())
+        }
         Some("--awake-30") => pages::keep(Some(30)).map(|_| ()),
         Some("--awake-120") => pages::keep(Some(120)).map(|_| ()),
         Some("--awake-stop") => pages::keep(None).map(|_| ()),
         Some("--help" | "-h") => {
             println!(
-                "pislop-crowsnest [--window | --waybar | --menu | {}]",
+                "pislop-crowsnest [--window | --usage | --waybar | --menu | {}]",
                 pages::PAGES.map(|p| p.0).join(" | ")
             );
             Ok(())
@@ -132,6 +152,17 @@ fn main() -> io::Result<()> {
         page => {
             println!("{}", pages::show(page.unwrap_or("overview"))?);
             Ok(())
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::hides_battery;
+    #[test]
+    fn bar_settings() {
+        assert!(hides_battery(r#"{"battery": false}"#));
+        for shown in [r#"{"battery": true}"#, "{}", "[]", "", "broken"] {
+            assert!(!hides_battery(shown));
         }
     }
 }
