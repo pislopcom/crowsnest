@@ -44,18 +44,17 @@ window.report = json.dumps([dict(name="Example", folder="/sample", detail="Codex
                                  status="Working", time=1767225600)])
 window.render()
 assert "1 working" in window.summary.get_label()
-session = "00000000-0000-4000-8000-000000000001"
-item = dict(detail="Codex", session=session, folder="/sample project", status="Completed")
-opened = []
-window.launch_terminal = opened.append
-window.open_agent(item)
-assert opened == [["ghostty", "--working-directory=/sample project", "-e", "codex", "resume", session]]
-assert terminal_command(dict(item, detail="Claude"))[3:] == ["claude", "--resume", session]
-for bad in (None, "", "--last", session + "; echo"):
-    assert terminal_command(dict(item, session=bad)) is None
-window.open_agent(dict(item, status="Working"))
-dialog = next(w for w in Gtk.Window.list_toplevels() if isinstance(w, Adw.MessageDialog) and w.get_transient_for() == window)
-assert isinstance(dialog, Adw.MessageDialog)
-dialog.response("cancel")
-assert len(opened) == 1
+assert live_terminal(dict(detail="Codex")) is None
+assert live_terminal(dict(detail="Claude", pid=os.getpid())) is None
+before = {1: ("1", "same", False, False), 2: ("1", "same", False, False)}
+assert target_window(before, before) is None
+assert target_window(before, {1: before[1]}) == 1
+assert target_window(before, {**before, 2: ("1", "same", False, True)}) == 2
+assert target_window(before, {**before, 1: ("1", "same", True, False)}) == 1
 window.close()
+assert target_window(before, before, "same") is None
+assert target_window(before, before, "same", 2) == 2
+assert target_window(before, before, "same", 99) is None
+named = {**before, 2: ("1", "✳ Sample task", False, False)}
+assert target_window(before, named, "Sample task") == 2
+assert target_window(before, named, "sampled") is None

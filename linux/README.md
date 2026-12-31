@@ -55,10 +55,13 @@ To remove it, undo the config changes, restart Waybar, reload Sway and run `scri
   modified in the last 12 hours. Codex activity is an estimate based on the last 256 KiB of events.
   Ten minutes of silence makes an unfinished session inactive. A completed turn does not imply a closed window.
   Click a session to open its working folder.
-  **Open in Ghostty** starts a new terminal there with `claude --resume` or `codex resume` and that session’s ID.
-  This resumes the conversation in a new process. It cannot attach to an existing tab. For Claude or an apparently
-  active Codex turn, confirm before continuing. Avoid sending prompts from two terminals at once.
-  Ghostty and the corresponding CLI must be on PATH or in `~/.local/bin`. Crowsnest does not display or save conversation text.
+  **Show in Ghostty** switches to an existing terminal. It never launches an agent or resumes a conversation.
+  Live terminals appear first. Claude supplies the process ID. Codex clients without a unique open session log
+  appear separately as Live. Saved sessions without a linked terminal have a disabled button.
+  The window asks Ghostty to present the terminal surface, then uses Sway activation changes or a unique
+  session name in the window title to find the window. If necessary, choose from the running Ghostty windows.
+  Crowsnest remembers that choice while both windows stay open. Tab selection needs Ghostty’s GTK action.
+  Crowsnest does not display or save conversation text.
 - Containers lists Docker containers in the selected context.
 
 This first port lacks the [Mac app's](../README.md) alerts, plan tracking, automatic and lid-closed sleep controls,

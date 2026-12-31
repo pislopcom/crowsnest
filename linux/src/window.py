@@ -29,24 +29,96 @@ def inset(widget, n):
     return widget
 
 
-def terminal_command(item):
-    session = item.get("session")
-    folder = item["folder"]
-    if not isinstance(session, str) or not re.fullmatch(
-            r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", session):
+def live_terminal(item):
+    """Match only a live agent on a PTY owned by a Ghostty ancestor."""
+    pid = item.get("pid")
+    if type(pid) is not int or pid <= 0:
         return None
-    if not folder.startswith("/") or "\x00" in folder:
+    proc = Path("/proc") / str(pid)
+    try:
+        if (proc / "comm").read_text().strip() != item["detail"].lower():
+            return None
+        if not re.fullmatch(r"/dev/pts/\d+", os.readlink(proc / "fd/0")):
+            return None
+        value = next(v for v in (proc / "environ").read_bytes().split(b"\0")
+                     if v.startswith(b"GHOSTTY_SURFACE_ID="))
+        surface = int(value.split(b"=", 1)[1], 0)
+        if not 0 < surface < 2**64:
+            return None
+        for _ in range(32):
+            pid = int((proc / "stat").read_text().rsplit(")", 1)[1].split()[1])
+            if pid <= 1:
+                return None
+            proc = Path("/proc") / str(pid)
+            if (proc / "comm").read_text().strip() == "ghostty":
+                return pid, surface
+    except (OSError, ValueError, StopIteration, IndexError):
         return None
-    cli = {"Claude": ["claude", "--resume"], "Codex": ["codex", "resume"]}.get(item["detail"])
-    if not cli:
-        return None
-    return ["ghostty", "--working-directory=" + folder, "-e", *cli, session]
+
+
+def sway_windows(pid):
+    windows = {}
+    def walk(node, workspace=""):
+        if node["type"] == "workspace":
+            workspace = node["name"]
+        if node.get("pid") == pid and node.get("app_id"):
+            windows[node["id"]] = (workspace, node.get("name") or "Ghostty",
+                                   node["focused"], node["urgent"])
+        for child in node["nodes"] + node["floating_nodes"]:
+            walk(child, workspace)
+    walk(json.loads(subprocess.check_output(["swaymsg", "-r", "-t", "get_tree"], timeout=2)))
+    return windows
+
+
+def target_window(before, after, name="", remembered=None):
+    if len(after) == 1:
+        return next(iter(after))
+    changed = [key for key, row in after.items() if key in before and
+               ((row[2] and not before[key][2]) or (row[3] and not before[key][3]))]
+    if len(changed) == 1:
+        return changed[0]
+    if remembered in after:
+        return remembered
+    name = name.strip().casefold()
+    if name and name != "session":
+        matches = [key for key, row in after.items()
+                   if re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", row[1].casefold())]
+        if len(matches) == 1:
+            return matches[0]
+    return None
+
+
+def present_surface(pid, surface, platform):
+    # Address the running application by unique bus name. Never activate a new instance.
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    def dbus(method, args=None):
+        return bus.call_sync("org.freedesktop.DBus", "/org/freedesktop/DBus",
+                             "org.freedesktop.DBus", method, args, None,
+                             Gio.DBusCallFlags.NO_AUTO_START, 1000, None).unpack()[0]
+    for name in dbus("ListNames"):
+        if not name.startswith(":"):
+            continue
+        try:
+            owner = dbus("GetConnectionUnixProcessID", GLib.Variant("(s)", (name,)))
+        except GLib.Error:
+            continue
+        if owner != pid:
+            continue
+        try:
+            bus.call_sync(name, "/com/mitchellh/ghostty", "org.gtk.Actions", "Activate",
+                          GLib.Variant("(sava{sv})", ("present-surface", [GLib.Variant("t", surface)], platform)),
+                          None, Gio.DBusCallFlags.NO_AUTO_START, 1500, None)
+            return
+        except GLib.Error:
+            continue
+    raise OSError("This Ghostty instance does not expose terminal switching")
 
 
 class Window(Adw.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="Crowsnest", default_width=1040, default_height=710)
         self.pending = set()
+        self.window_links = {}
         self.page = None
         self.set_icon_name("com.pislop.crowsnest")
         layout = Gtk.Box()
@@ -324,12 +396,14 @@ class Window(Adw.ApplicationWindow):
             row.add_suffix(Gtk.Label(label=status, wrap=True, max_width_chars=24,
                                      css_classes=["heading", color]))
             if not projects:
-                command = terminal_command(item)
-                button = Gtk.Button(label="Open in Ghostty", valign=Gtk.Align.CENTER,
-                                    sensitive=bool(command))
-                button.set_tooltip_text("Resume this conversation in a new terminal" if command
-                                        else "Missing session ID or working folder")
-                button.connect("clicked", lambda _, agent=item: self.open_agent(agent))
+                target = live_terminal(item)
+                button = Gtk.Button(label="Show in Ghostty", valign=Gtk.Align.CENTER,
+                                    sensitive=bool(target))
+                button.set_tooltip_text("Focus the running terminal" if target
+                                        else "No live Ghostty terminal linked to this session")
+                unique = sum(other.get("name") == name and bool(other.get("pid")) for other in rows) == 1
+                button.connect("clicked", lambda _, agent=item, link=target, hint=name if unique else "":
+                               self.open_agent(agent, link, hint))
                 row.add_suffix(button)
             if folder.startswith("/"):
                 row.set_activatable(True)
@@ -346,46 +420,79 @@ class Window(Adw.ApplicationWindow):
             self.items.append(Gtk.Label(label="Claude reports its status. Codex activity is estimated from recent turns.",
                                        wrap=True, xalign=0, css_classes=["dim-label"]))
 
-    def open_agent(self, item):
-        command = terminal_command(item)
-        if not command:
+    def open_agent(self, item, target, hint):
+        if not target or live_terminal(item) != target:
+            self.toast.add_toast(Adw.Toast(title="This terminal is no longer available"))
+            self.fetch()
             return
-        if item["detail"] == "Claude" or item["status"] in ("Working", "Command", "Waiting"):
-            dialog = Adw.MessageDialog(
-                transient_for=self, heading="Resume in another terminal?",
-                body="This session may still be running. Ghostty will open a new copy. "
-                     "Avoid sending prompts in both terminals at once.")
-            dialog.add_response("cancel", "Cancel")
-            dialog.add_response("resume", "Resume in Ghostty")
-            dialog.set_close_response("cancel")
-            dialog.set_default_response("cancel")
-            dialog.connect("response", lambda _, answer: self.launch_terminal(command)
-                           if answer == "resume" else None)
-            dialog.present()
-        else:
-            self.launch_terminal(command)
+        pid, surface = target
+        platform = {}
+        desktop = Gio.DesktopAppInfo.new("com.mitchellh.ghostty.desktop")
+        if desktop:
+            ctx = self.get_display().get_app_launch_context()
+            token = ctx.get_startup_notify_id(desktop, [])
+            if token:
+                platform = {key: GLib.Variant("s", token)
+                            for key in ("activation-token", "desktop-startup-id")}
 
-    def launch_terminal(self, command):
+        def request():
+            try:
+                before = sway_windows(pid)
+                try:
+                    present_surface(pid, surface, platform)
+                except (GLib.Error, OSError):
+                    if not before:
+                        raise
+                    # Standalone Ghostty can have a Sway window without a bus action.
+                    GLib.idle_add(lambda: self.toast.add_toast(
+                        Adw.Toast(title="Window focus only. Ghostty tab switching is unavailable.")))
+                GLib.timeout_add(300, self.finish_focus, target, before, hint)
+            except (OSError, GLib.Error, ValueError, subprocess.SubprocessError) as exc:
+                GLib.idle_add(lambda message=str(exc): self.toast.add_toast(Adw.Toast(title=message)))
+        threading.Thread(target=request, daemon=True).start()
+
+    def finish_focus(self, target, before, hint):
+        pid, _ = target
         try:
-            for index in (0, 3):
-                program = shutil.which(command[index])
-                if not program:
-                    program = shutil.which(str(Path.home() / ".local/bin" / command[index]))
-                if not program:
-                    raise FileNotFoundError(f"Cannot find {command[index]} on PATH")
-                command[index] = program
-            if not Path(command[1].split("=", 1)[1]).is_dir():
-                raise FileNotFoundError("Session folder is unavailable")
-            process = Gio.Subprocess.new(command, Gio.SubprocessFlags.NONE)
-            process.wait_check_async(None, self.terminal_closed)
-        except (OSError, GLib.Error) as exc:
+            after = sway_windows(pid)
+            key = target_window(before, after, hint, self.window_links.get(target))
+            if key is not None:
+                if not after[key][2]:
+                    self.focus_window(pid, key)
+            elif after and not any(w[2] for w in after.values()):
+                self.choose_window(target, after)
+            elif not after:
+                self.toast.add_toast(Adw.Toast(title="Ghostty window closed"))
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
             self.toast.add_toast(Adw.Toast(title=str(exc)))
+        return False
 
-    def terminal_closed(self, process, result):
+    def choose_window(self, target, windows):
+        def selected(_, key):
+            self.window_links[target] = key
+            dialog.close()
+            self.focus_window(target[0], key)
+
+        dialog = Adw.MessageDialog(transient_for=self, heading="Choose the Ghostty window",
+                                   body="Sway could not confirm which window contains the selected terminal.")
+        choices = Gtk.ListBox(css_classes=["boxed-list"], selection_mode=Gtk.SelectionMode.NONE)
+        for key, (workspace, title, _, _) in windows.items():
+            row = Adw.ActionRow(title=title, subtitle=f"Workspace {workspace}", use_markup=False,
+                                title_lines=1, activatable=True)
+            row.connect("activated", selected, key)
+            choices.append(row)
+        dialog.set_extra_child(Gtk.ScrolledWindow(child=choices, propagate_natural_height=True,
+                                                  max_content_height=360))
+        dialog.add_response("cancel", "Cancel")
+        dialog.present()
+
+    def focus_window(self, pid, key):
         try:
-            process.wait_check_finish(result)
-        except GLib.Error:
-            self.toast.add_toast(Adw.Toast(title="Ghostty exited with an error"))
+            if key not in sway_windows(pid):
+                raise OSError("Ghostty window closed")
+            subprocess.run(["swaymsg", "-q", f"[con_id={int(key)}] focus"], check=True, timeout=2)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            self.toast.add_toast(Adw.Toast(title=str(exc)))
 
     def open_folder(self, path):
         try:

@@ -39,14 +39,16 @@ fn claude(path: &Path) -> Option<Value> {
         .and_then(DateTime::from_timestamp_millis)
         .map(DateTime::<Local>::from)
         .unwrap_or_else(Local::now);
-    Some(row(
+    let mut item = row(
         s["sessionId"].as_str(),
         "Claude",
         s["name"].as_str(),
         s["cwd"].as_str()?,
         status,
         time,
-    ))
+    );
+    item["pid"] = json!(pid);
+    Some(item)
 }
 fn state(tail: &[u8], recent: bool) -> &'static str {
     for line in tail.rsplit(|b| *b == b'\n') {
@@ -89,14 +91,16 @@ fn codex(path: &Path) -> Option<Value> {
         .ok()?;
     let mut tail = Vec::new();
     file.take(256 * 1024).read_to_end(&mut tail).ok()?;
-    Some(row(
+    let mut item = row(
         header["payload"]["id"].as_str(),
         "Codex",
         None,
         folder,
         state(&tail, age < 600),
         modified.into(),
-    ))
+    );
+    item["log"] = json!(path);
+    Some(item)
 }
 fn scan(
     dir: &Path,
@@ -119,6 +123,58 @@ fn scan(
     }
     Ok(())
 }
+// A terminal client can exist without a local rollout, or share its directory
+// with unrelated desktop threads. Never identify a session by directory alone.
+fn live_codex(rows: &mut Vec<Value>) {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let proc = entry.path();
+        if !fs::read_to_string(proc.join("comm")).is_ok_and(|s| s.trim() == "codex")
+            || !fs::read_link(proc.join("fd/0")).is_ok_and(|p| p.starts_with("/dev/pts"))
+        {
+            continue;
+        }
+        let Ok(cwd) = fs::read_link(proc.join("cwd")) else {
+            continue;
+        };
+        let logs = fs::read_dir(proc.join("fd"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|f| fs::read_link(f.path()).ok())
+            .filter(|p| p.extension().is_some_and(|ext| ext == "jsonl"))
+            .collect::<Vec<_>>();
+        let mut matches = rows.iter_mut().filter(|r| {
+            r["log"]
+                .as_str()
+                .is_some_and(|path| logs.iter().any(|log| log == Path::new(path)))
+        });
+        if let Some(item) = matches.next()
+            && matches.next().is_none()
+        {
+            item["pid"] = json!(pid);
+            continue;
+        }
+        let mut item = row(
+            None,
+            "Codex",
+            None,
+            &cwd.to_string_lossy(),
+            "Live",
+            proc.metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(SystemTime::now())
+                .into(),
+        );
+        item["pid"] = json!(pid);
+        rows.push(item);
+    }
+}
 pub fn list() -> io::Result<Vec<Value>> {
     let home = env::var_os("HOME").ok_or(io::ErrorKind::NotFound)?;
     let home = Path::new(&home);
@@ -137,8 +193,10 @@ pub fn list() -> io::Result<Vec<Value>> {
             &mut rows,
         )?;
     }
+    live_codex(&mut rows);
     rows.sort_by_key(|r| {
         (
+            r["pid"].is_null(),
             r["status"] != "Working",
             std::cmp::Reverse(r["time"].as_i64()),
         )
