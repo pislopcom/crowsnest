@@ -50,6 +50,25 @@ window.render()
 assert "1 working" in window.summary.get_label()
 assert live_terminal(dict(detail="Codex")) is None
 assert live_terminal(dict(detail="Claude", pid=os.getpid())) is None
+# The nearest terminal owns the agent, even when it inherited the other one's variables.
+import pty
+with tempfile.TemporaryDirectory() as temp:
+    for name in ("claude", "rex", "ghostty"):
+        (Path(temp) / name).symlink_to(sys.executable)
+    nest = "import subprocess,sys; subprocess.run(sys.argv[1:])"
+    wait = "import os,time; print(os.getpid(), flush=True); time.sleep(20)"
+    for near, far in (("rex", "ghostty"), ("ghostty", "rex")):
+        control, tty = pty.openpty()
+        parent = subprocess.Popen([f"{temp}/{far}", "-c", nest, f"{temp}/{near}", "-c", nest, f"{temp}/claude", "-c", wait],
+                                  stdin=tty, stdout=subprocess.PIPE, text=True,
+                                  env=dict(os.environ, REX_BLOCK="block:0a-1", GHOSTTY_SURFACE_ID="0x2a"))
+        agent = int(parent.stdout.readline())
+        found = live_terminal(dict(detail="Claude", pid=agent))
+        os.kill(agent, 15)
+        parent.wait()
+        os.close(control)
+        os.close(tty)
+        assert found and (found[0], found[2]) == (("Rex", "block:0a-1") if near == "rex" else ("Ghostty", 42)), found
 before = {1: ("1", "same", False, False), 2: ("1", "same", False, False)}
 assert target_window(before, before) is None
 assert target_window(before, {1: before[1]}) == 1

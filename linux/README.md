@@ -61,10 +61,12 @@ To remove it, undo the config changes, restart Waybar, reload Sway and run `scri
   modified in the last 12 hours. Codex activity is an estimate based on the last 256 KiB of events.
   Ten minutes of silence makes an unfinished session inactive. A completed turn does not imply a closed window.
   Click a session to open its working folder.
-  **Show in Ghostty** switches to an existing terminal. It never launches an agent or resumes a conversation.
+  **Show in Rex** or **Show in Ghostty** switches to the terminal the agent runs in. It never launches an agent or resumes a conversation.
   Live terminals appear first. Claude supplies the process ID. Codex clients without a unique open session log
   appear separately as Live. Saved sessions without a linked terminal have a disabled button.
-  The window asks Ghostty to present the terminal surface, then uses Sway activation changes or a unique
+  For [Rex](https://www.superlogical.com/rex), Crowsnest focuses the pane in your personal server and opens a `rex://`
+  link to its tab, so it needs `rex` and a client that handles these links, such as Rex Rune.
+  For Ghostty, the window asks it to present the terminal surface, then uses Sway activation changes or a unique
   session name in the window title to find the window. If necessary, choose from the running Ghostty windows.
   Crowsnest remembers that choice while both windows stay open. Tab selection needs Ghostty’s GTK action.
   Crowsnest does not display or save conversation text.

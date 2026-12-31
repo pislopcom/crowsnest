@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import urllib.parse
 
 import gi
 gi.require_version("Gtk", "4.0")
@@ -30,7 +31,7 @@ def inset(widget, n):
 
 
 def live_terminal(item):
-    """Match only a live agent on a PTY owned by a Ghostty ancestor."""
+    """Match only a live agent on a PTY owned by Rex or Ghostty, as (app, pid, terminal)."""
     pid = item.get("pid")
     if type(pid) is not int or pid <= 0:
         return None
@@ -40,20 +41,49 @@ def live_terminal(item):
             return None
         if not re.fullmatch(r"/dev/pts/\d+", os.readlink(proc / "fd/0")):
             return None
-        value = next(v for v in (proc / "environ").read_bytes().split(b"\0")
-                     if v.startswith(b"GHOSTTY_SURFACE_ID="))
-        surface = int(value.split(b"=", 1)[1], 0)
-        if not 0 < surface < 2**64:
-            return None
+        env = dict(v.split(b"=", 1) for v in (proc / "environ").read_bytes().split(b"\0") if b"=" in v)
         for _ in range(32):
             pid = int((proc / "stat").read_text().rsplit(")", 1)[1].split()[1])
             if pid <= 1:
                 return None
             proc = Path("/proc") / str(pid)
-            if (proc / "comm").read_text().strip() == "ghostty":
-                return pid, surface
-    except (OSError, ValueError, StopIteration, IndexError):
+            app = (proc / "comm").read_text().strip()
+            # One terminal can start the other and pass on its variables. The nearest one owns the agent.
+            if app == "ghostty":
+                surface = int(env[b"GHOSTTY_SURFACE_ID"], 0)
+                return ("Ghostty", pid, surface) if 0 < surface < 2**64 else None
+            if app == "rex":
+                block = env[b"REX_BLOCK"].decode()
+                return ("Rex", pid, block) if re.fullmatch(r"block:[0-9a-f-]+", block) else None
+    except (OSError, ValueError, KeyError, IndexError):
         return None
+    return None
+
+
+def rex(*args):
+    path = shutil.which("rex") or str(Path.home() / ".local/bin/rex")
+    result = subprocess.run([path, "--autostart=false", *args], capture_output=True, text=True, timeout=5)
+    if result.returncode:
+        raise OSError(result.stderr.strip() or "Rex did not answer")
+    return json.loads(result.stdout)
+
+
+def rex_windows():
+    windows = {}
+    for client in rex("client", "ls", "--json").get("clients") or []:
+        if client["info"].get("kind") == "app" and client["principal"].get("pid"):
+            windows.update(sway_windows(client["principal"]["pid"]))
+    return windows
+
+
+def rex_link(block):
+    """Focus the agent's pane in the Rex server and return the link to its tab."""
+    found = rex("block", "inspect", "--json", block)
+    session, tab = found["session_id"], found["block"].get("window_id")
+    if not tab:
+        raise OSError("This terminal is not in a Rex tab")
+    rex("api", "call", "session.focus_block", json.dumps({"session_id": session, "block_id": block}))
+    return "rex://session?" + urllib.parse.urlencode({"host": "local", "session": session, "tab": tab})
 
 
 def sway_windows(pid):
@@ -416,10 +446,10 @@ class Window(Adw.ApplicationWindow):
                                      css_classes=["heading", color]))
             if not projects:
                 target = live_terminal(item)
-                button = Gtk.Button(label="Show in Ghostty", valign=Gtk.Align.CENTER,
+                button = Gtk.Button(label=f"Show in {target[0]}" if target else "Show terminal", valign=Gtk.Align.CENTER,
                                     sensitive=bool(target))
                 button.set_tooltip_text("Focus the running terminal" if target
-                                        else "No live Ghostty terminal linked to this session")
+                                        else "No live Rex or Ghostty terminal linked to this session")
                 unique = sum(other.get("name") == name and bool(other.get("pid")) for other in rows) == 1
                 button.connect("clicked", lambda _, agent=item, link=target, hint=name if unique else "":
                                self.open_agent(agent, link, hint))
@@ -444,7 +474,10 @@ class Window(Adw.ApplicationWindow):
             self.toast.add_toast(Adw.Toast(title="This terminal is no longer available"))
             self.fetch()
             return
-        pid, surface = target
+        app, pid, surface = target
+        if app == "Rex":
+            self.open_rex(surface)
+            return
         platform = {}
         desktop = Gio.DesktopAppInfo.new("com.mitchellh.ghostty.desktop")
         if desktop:
@@ -470,8 +503,41 @@ class Window(Adw.ApplicationWindow):
                 GLib.idle_add(lambda message=str(exc): self.toast.add_toast(Adw.Toast(title=message)))
         threading.Thread(target=request, daemon=True).start()
 
+    def open_rex(self, block):
+        # The app that handles rex:// links goes to the tab in its open window, or opens one.
+        ctx = self.get_display().get_app_launch_context()
+
+        def launch(link, before):
+            try:
+                Gio.AppInfo.launch_default_for_uri(link, ctx)
+                if before:
+                    GLib.timeout_add(800, self.finish_rex, before)
+            except GLib.Error as exc:
+                self.toast.add_toast(Adw.Toast(title=str(exc)))
+
+        def request():
+            try:
+                before = rex_windows()
+                GLib.idle_add(launch, rex_link(block), before)
+            except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+                GLib.idle_add(lambda message=str(exc): self.toast.add_toast(Adw.Toast(title=message)))
+        threading.Thread(target=request, daemon=True).start()
+
+    def finish_rex(self, before):
+        # Sway may only mark the window urgent instead of showing it.
+        def request():
+            try:
+                after = rex_windows()
+                key = target_window(before, after)
+                if key is not None and not after[key][2]:
+                    subprocess.run(["swaymsg", "-q", f"[con_id={int(key)}] focus"], check=True, timeout=2)
+            except (OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+                GLib.idle_add(lambda message=str(exc): self.toast.add_toast(Adw.Toast(title=message)))
+        threading.Thread(target=request, daemon=True).start()
+        return False
+
     def finish_focus(self, target, before, hint):
-        pid, _ = target
+        _, pid, _ = target
         try:
             after = sway_windows(pid)
             key = target_window(before, after, hint, self.window_links.get(target))
@@ -490,7 +556,7 @@ class Window(Adw.ApplicationWindow):
         def selected(_, key):
             self.window_links[target] = key
             dialog.close()
-            self.focus_window(target[0], key)
+            self.focus_window(target[1], key)
 
         dialog = Adw.MessageDialog(transient_for=self, heading="Choose the Ghostty window",
                                    body="Sway could not confirm which window contains the selected terminal.")
