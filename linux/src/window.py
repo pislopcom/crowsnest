@@ -29,6 +29,20 @@ def inset(widget, n):
     return widget
 
 
+def terminal_command(item):
+    session = item.get("session")
+    folder = item["folder"]
+    if not isinstance(session, str) or not re.fullmatch(
+            r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", session):
+        return None
+    if not folder.startswith("/") or "\x00" in folder:
+        return None
+    cli = {"Claude": ["claude", "--resume"], "Codex": ["codex", "resume"]}.get(item["detail"])
+    if not cli:
+        return None
+    return ["ghostty", "--working-directory=" + folder, "-e", *cli, session]
+
+
 class Window(Adw.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="Crowsnest", default_width=1040, default_height=710)
@@ -309,6 +323,14 @@ class Window(Adw.ApplicationWindow):
                      "Unavailable":"error"}.get(status, "warning" if projects else "dim-label")
             row.add_suffix(Gtk.Label(label=status, wrap=True, max_width_chars=24,
                                      css_classes=["heading", color]))
+            if not projects:
+                command = terminal_command(item)
+                button = Gtk.Button(label="Open in Ghostty", valign=Gtk.Align.CENTER,
+                                    sensitive=bool(command))
+                button.set_tooltip_text("Resume this conversation in a new terminal" if command
+                                        else "Missing session ID or working folder")
+                button.connect("clicked", lambda _, agent=item: self.open_agent(agent))
+                row.add_suffix(button)
             if folder.startswith("/"):
                 row.set_activatable(True)
                 row.set_tooltip_text("Open " + folder)
@@ -323,6 +345,47 @@ class Window(Adw.ApplicationWindow):
         if not projects:
             self.items.append(Gtk.Label(label="Claude reports its status. Codex activity is estimated from recent turns.",
                                        wrap=True, xalign=0, css_classes=["dim-label"]))
+
+    def open_agent(self, item):
+        command = terminal_command(item)
+        if not command:
+            return
+        if item["detail"] == "Claude" or item["status"] in ("Working", "Command", "Waiting"):
+            dialog = Adw.MessageDialog(
+                transient_for=self, heading="Resume in another terminal?",
+                body="This session may still be running. Ghostty will open a new copy. "
+                     "Avoid sending prompts in both terminals at once.")
+            dialog.add_response("cancel", "Cancel")
+            dialog.add_response("resume", "Resume in Ghostty")
+            dialog.set_close_response("cancel")
+            dialog.set_default_response("cancel")
+            dialog.connect("response", lambda _, answer: self.launch_terminal(command)
+                           if answer == "resume" else None)
+            dialog.present()
+        else:
+            self.launch_terminal(command)
+
+    def launch_terminal(self, command):
+        try:
+            for index in (0, 3):
+                program = shutil.which(command[index])
+                if not program:
+                    program = shutil.which(str(Path.home() / ".local/bin" / command[index]))
+                if not program:
+                    raise FileNotFoundError(f"Cannot find {command[index]} on PATH")
+                command[index] = program
+            if not Path(command[1].split("=", 1)[1]).is_dir():
+                raise FileNotFoundError("Session folder is unavailable")
+            process = Gio.Subprocess.new(command, Gio.SubprocessFlags.NONE)
+            process.wait_check_async(None, self.terminal_closed)
+        except (OSError, GLib.Error) as exc:
+            self.toast.add_toast(Adw.Toast(title=str(exc)))
+
+    def terminal_closed(self, process, result):
+        try:
+            process.wait_check_finish(result)
+        except GLib.Error:
+            self.toast.add_toast(Adw.Toast(title="Ghostty exited with an error"))
 
     def open_folder(self, path):
         try:

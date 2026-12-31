@@ -7,12 +7,19 @@ use std::{
     time::SystemTime,
 };
 
-fn row(tool: &str, name: Option<&str>, folder: &str, status: &str, time: DateTime<Local>) -> Value {
+fn row(
+    session: Option<&str>,
+    tool: &str,
+    name: Option<&str>,
+    folder: &str,
+    status: &str,
+    time: DateTime<Local>,
+) -> Value {
     let name = name
         .filter(|n| !n.is_empty())
         .or_else(|| Path::new(folder).file_name()?.to_str())
         .unwrap_or("Session");
-    json!({"name":name,"folder":folder,"detail":tool,"status":status,"time":time.timestamp()})
+    json!({"session":session,"name":name,"folder":folder,"detail":tool,"status":status,"time":time.timestamp()})
 }
 fn claude(path: &Path) -> Option<Value> {
     let s: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
@@ -33,6 +40,7 @@ fn claude(path: &Path) -> Option<Value> {
         .map(DateTime::<Local>::from)
         .unwrap_or_else(Local::now);
     Some(row(
+        s["sessionId"].as_str(),
         "Claude",
         s["name"].as_str(),
         s["cwd"].as_str()?,
@@ -82,6 +90,7 @@ fn codex(path: &Path) -> Option<Value> {
     let mut tail = Vec::new();
     file.take(256 * 1024).read_to_end(&mut tail).ok()?;
     Some(row(
+        header["payload"]["id"].as_str(),
         "Codex",
         None,
         folder,
