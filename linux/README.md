@@ -18,19 +18,16 @@ Use Rust with edition 2024 and file locking support (1.89 or newer), Python 3 wi
 Git, Docker or Podman, and systemd are needed only for their respective pages.
 
 1. From this folder run `scripts/build.sh`. With `--no-install` it stops after the release build, tests and headless Sway config check.
-2. Add `"custom/crowsnest"` to a Waybar module list and put this entry in the configuration object.
+2. Add these to the bar's object in Waybar's config. Crowsnest never changes that file itself.
    ```json
-   "custom/crowsnest": {
-     "exec": "~/.local/bin/pislop-crowsnest --waybar",
-     "return-type": "json",
-     "on-click": "~/.local/bin/pislop-crowsnest --window",
-     "on-click-right": "~/.local/bin/pislop-crowsnest --usage",
-     "exec-on-event": false,
-     "restart-interval": 5
-   }
+   "include": ["~/.local/share/pislop-crowsnest/waybar.jsonc"],
+   "modules-right": ["custom/crowsnest", "clock"],
    ```
-3. Optionally copy the rules in `waybar.css` to Waybar's stylesheet. For the shortcut, include
-   `include ~/.local/share/pislop-crowsnest/sway.conf` after setting `$mod` in Sway. Adjust the share path if using a custom XDG_DATA_HOME.
+   The included file says what the module does, and updates replace it. Your list says where it goes, on any side: Waybar doesn't merge
+   lists. What your own config says wins, so a `"custom/crowsnest": { … }` there hides the installed one. If the included file is missing,
+   Waybar starts without Crowsnest.
+3. Optionally import the rules in `waybar.css` in Waybar's stylesheet. They set no text color, so they fit a light and a dark bar. For the shortcut, include
+   `include ~/.local/share/pislop-crowsnest/sway.conf` after setting `$mod` in Sway. Adjust the share paths if using a custom XDG_DATA_HOME.
 4. Restart Waybar and reload Sway. Waybar runs the monitor. No login service is needed.
    After an update the bar switches to the new version by itself within a few seconds.
 
@@ -93,8 +90,7 @@ To remove it, undo the config changes, restart Waybar, reload Sway and run `scri
   network speed can be short, or as small as possible and always equally wide. The gap between figures and the space beside them are in pixels.
   The bar follows within a few seconds. Icons need Font Awesome in the font list of Waybar's stylesheet.
   Only figures that are on are read: Git projects every five minutes, the disk every minute, containers and ports every 30 seconds.
-  The figures can go on the left, in the center or on the right of Waybar. That moves `custom/crowsnest` to another list in Waybar's own
-  settings, leaves everything else in that file as it is, and reloads Waybar. Lists in files that it includes aren't changed.
+  The side is up to your Waybar config, which Crowsnest only reads: the page shows where the figures are and which lines belong there.
   The choice is saved in `$XDG_CONFIG_HOME/pislop-crowsnest/bar.json`. `pislop-crowsnest bar` prints what the bar would show.
 - Ports shows which program, service or container listens on which port, and who can reach it: other devices on the network,
   only containers and virtual machines, or only this computer. Ports that firewalld blocks are listed apart.

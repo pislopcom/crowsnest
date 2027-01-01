@@ -126,12 +126,8 @@ fn start() -> io::Result<()> {
             println!("{}", bar::preview(true)?);
             Ok(())
         }
-        Some("--bar-side") => {
-            let place = env::args().nth(3).and_then(|n| n.parse().ok());
-            println!(
-                "{}",
-                waybar::put(&env::args().nth(2).unwrap_or_default(), place)?
-            );
+        Some("--waybar-include") => {
+            println!("{}", waybar::include());
             Ok(())
         }
         Some("--waybar") => bar::run(),

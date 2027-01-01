@@ -1,0 +1,13 @@
+// Crowsnest's module for Waybar. Updates replace this file, so change nothing here.
+// Waybar's own config includes it, and says where the module goes. It wins if it has "custom/crowsnest" too.
+{
+  "custom/crowsnest": {
+    "exec": "~/.local/bin/pislop-crowsnest --waybar",
+    "return-type": "json",
+    "exec-on-event": false,
+    "restart-interval": 5,
+    "on-click": "~/.local/bin/pislop-crowsnest --window",
+    // How much of the Claude and Codex plans is used
+    "on-click-right": "~/.local/bin/pislop-crowsnest --usage"
+  }
+}

@@ -623,7 +623,7 @@ class Window(Adw.ApplicationWindow):
             row.set_selected(values.index(self.bar[key]))
             row.connect("notify::selected", lambda r, _, k=key, v=values: self.change_bar(self.bar, k, v[r.get_selected()]))
             group.add(row)
-        group = Adw.PreferencesGroup(title="Space and place")
+        group = Adw.PreferencesGroup(title="Space")
         self.choices.append(group)
         for key, title, about in [("gap", "Gap between figures", "In pixels"),
                                   ("beside", "Extra space beside the figures", "In pixels, on the left and the right")]:
@@ -633,14 +633,19 @@ class Window(Adw.ApplicationWindow):
             row.set_value(self.bar[key])
             row.connect("notify::value", lambda r, _, k=key: self.change_bar(self.bar, k, int(r.get_value())))
             group.add(row)
-        sides = ["left", "center", "right"]
+        # Waybar's settings are the person's own file, so this only says what belongs there.
         side = self.bar["side"]
-        about = f"Changes {self.bar['file']} and reloads Waybar" if side else "Crowsnest isn’t in a list of modules in Waybar’s settings"
-        row = Adw.ComboRow(title="Side of the bar", subtitle=about, use_markup=False, sensitive=bool(side),
-                           model=Gtk.StringList.new(["Left", "Center", "Right"]))
-        row.set_selected(sides.index(side) if side else Gtk.INVALID_LIST_POSITION)
-        row.connect("notify::selected", lambda r, _: self.change_side(sides[r.get_selected()]))
-        group.add(row)
+        now = f"On the {side}" if side in ("left", "right") else "In the center"
+        group = Adw.PreferencesGroup(title="Place in Waybar", description=GLib.markup_escape_text(f"{now}, says {self.bar['file']}") if side
+                                     else "Crowsnest isn’t in a list of modules in Waybar’s settings")
+        self.choices.append(group)
+        for text, about in [(self.bar["include"], "Once in Waybar’s settings, for what the module does"),
+                            ('"custom/crowsnest"', "In modules-left, modules-center or modules-right, where you want the figures")]:
+            row = Adw.ActionRow(title=text, subtitle=about, use_markup=False, title_selectable=True)
+            button = Gtk.Button(icon_name="edit-copy-symbolic", tooltip_text="Copy", valign=Gtk.Align.CENTER, css_classes=["flat"])
+            button.connect("clicked", lambda _, text=text: self.copy(text))
+            row.add_suffix(button)
+            group.add(row)
 
     def move_item(self, at, by):
         rows = self.bar["items"]
@@ -657,27 +662,11 @@ class Window(Adw.ApplicationWindow):
         target[key] = value
         self.save_bar()
 
-    def change_side(self, side):
-        old, back = self.bar["side"], self.bar["back"] or {}
-        if side == old:
-            return
-
-        def done(ok, text):
-            if ok:
-                # Going back later puts it between the same neighbours.
-                self.bar["back"] = {**back, old: int(text)}
-                self.bar["side"] = side
-                self.save_bar()
-            else:
-                self.toast.add_toast(Adw.Toast(title=text, use_markup=False))
-                self.load_bar()
-        self.command(["--bar-side", side, *([str(back[side])] if side in back else [])], done)
-
     def save_bar(self):
         if self.save(self.config.with_name("bar.json"), dict(
                 items=[("+" if i["on"] else "-") + i["key"] for i in self.bar["items"]],
                 labels=self.bar["labels"], speed=self.bar["speed"], gap=self.bar["gap"],
-                beside=self.bar["beside"], back=self.bar["back"])):
+                beside=self.bar["beside"])):
             self.bar_changed = "bar" in self.pending
             self.fetch()
 

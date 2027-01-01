@@ -285,9 +285,9 @@ pub fn describe() -> Value {
         .map(|(i, on)| json!({"key":i.key,"title":i.title,"about":i.about,"on":on}))
         .collect();
     let (side, file) = crate::waybar::side().unzip();
-    let back = serde_json::from_str::<Value>(&read_settings()).unwrap_or_default()["back"].take();
     json!({"items":items,"labels":settings.labels,"speed":settings.speed,"gap":settings.gap,
-        "beside":settings.beside,"most":MOST,"side":side,"file":file,"back":back})
+        "beside":settings.beside,"most":MOST,"side":side,"file":file,
+        "include":crate::waybar::include()})
 }
 /// What the bar shows now.
 pub fn preview(markup: bool) -> io::Result<String> {
