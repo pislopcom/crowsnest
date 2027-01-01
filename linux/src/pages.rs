@@ -211,15 +211,7 @@ pub fn show(key: &str) -> io::Result<String> {
         "awake" => run("systemd-inhibit", &["--list", "--no-pager"])?,
         "agents" => report(crate::agents::list()?),
         "projects" => report(projects()?),
-        "containers" => run(
-            "docker",
-            &[
-                "ps",
-                "-a",
-                "--format",
-                "table {{.Names}}\t{{.Status}}\t{{.Ports}}",
-            ],
-        )?,
+        "containers" => crate::containers::table()?,
         "ports" => run("ss", &["-lntup"])?,
         "bar" => crate::bar::preview()?,
         "data" | "history" => history::show(key == "data")?,

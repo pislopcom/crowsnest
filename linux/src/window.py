@@ -586,48 +586,60 @@ class Window(Adw.ApplicationWindow):
 
     def show_containers(self, query):
         try:
-            rows, problem = json.loads(self.report or "[]"), ""
+            found = json.loads(self.report or '{"rows": [], "problems": []}')
         except ValueError:
-            rows, problem = [], self.report
+            found = dict(rows=[], problems=[dict(engine="", text=self.report)])
+        rows, problems = found["rows"], found["problems"]
+        engines = {"docker": "Docker", "podman": "Podman"}
+        both = len({r["engine"] for r in rows}) > 1
+        members = [(r["engine"], r["group"]) for r in rows]
         only = self.running.get_active()
         shown = [r for r in rows if (r["state"] == "running" or not only) and query in " ".join(
-            [r["name"], r["image"], r["group"], r["status"], *(str(p["port"]) for p in r["ports"])]).casefold()]
-        # Times and usage change all the time. Rows are only built again when something else does.
-        shape = [problem, bool(self.report), bool(rows), dict(self.busy), [{**r, "status": ""} for r in shown]]
+            [r["name"], r["image"], r["group"], r["status"], r["engine"], *(str(p["port"]) for p in r["ports"])]).casefold()]
+        # Times and usage change all the time. Rows are only built again when something else does,
+        # such as the exit code or health in the status.
+        shape = [problems, bool(self.report), dict(self.busy), members, [
+            {**r, "status": re.findall(r"\(.*?\)", r["status"])} for r in shown]]
         if shape != self.shape:
             self.shape = shape
             place = self.browser.get_vadjustment().get_value()
-            self.build_containers(shown, problem, bool(rows))
+            self.build_containers(shown, problems, members)
             GLib.idle_add(self.browser.get_vadjustment().set_value, place)
         if self.report:
             count = sum(r["state"] == "running" for r in rows)
-            self.summary.set_label("Docker is unavailable" if problem else f"{count} of {len(rows)} running")
+            self.summary.set_label(f"{count} of {len(rows)} running" if rows or not problems else "Unavailable")
         else:
             self.summary.set_label("Loading…")
         for item in shown:
-            parts = [item["image"], item["status"]]
+            parts = [engines[item["engine"]]] * both + [item["image"], item["status"]]
             if item["state"] == "running" and item["id"] in self.usage:
                 parts.append(self.usage[item["id"]])
             self.container_rows[item["id"]].set_subtitle("  ·  ".join(parts))
 
-    def build_containers(self, shown, problem, some):
+    def build_containers(self, shown, problems, members):
         while child := self.items.get_first_child():
             self.items.remove(child)
         self.container_rows = {}
         groups = {}
         for item in shown:
-            groups.setdefault(item["group"], []).append(item)
+            key = (item["engine"], item["group"])
+            # A project with one container needs no heading of its own.
+            groups.setdefault(key if item["group"] and members.count(key) > 1 else ("", ""), []).append(item)
         # Groups with something running come first, and containers without a group last.
-        for name in sorted(groups, key=lambda g: (not g, all(r["state"] != "running" for r in groups[g]), g)):
-            title = name or ("Other containers" if len(groups) > 1 else "Containers")
+        for name in sorted(groups, key=lambda g: (not g[1], all(r["state"] != "running" for r in groups[g]), g[1], g[0])):
+            title = name[1] or ("Other containers" if len(groups) > 1 else "Containers")
             group = Adw.PreferencesGroup(title=GLib.markup_escape_text(title))
             self.items.append(group)
             for item in groups[name]:
                 group.add(self.container_row(item))
-        if self.report and not shown:
+        if self.report and not shown and (members or not problems):
             group = Adw.PreferencesGroup()
-            group.add(Adw.ActionRow(title=problem or ("No matching containers" if some else "No containers yet"),
-                                    use_markup=False))
+            group.add(Adw.ActionRow(title="No matching containers" if members else "No containers yet"))
+            self.items.append(group)
+        if problems:
+            group = Adw.PreferencesGroup(title="Not available")
+            for problem in problems:
+                group.add(Adw.ActionRow(title=problem["engine"] or "Containers", subtitle=problem["text"], use_markup=False))
             self.items.append(group)
 
     def container_row(self, item):
@@ -667,7 +679,7 @@ class Window(Adw.ApplicationWindow):
     def control(self, item, verb, doing):
         if verb == "stop" and item.get("temporary"):
             dialog = Adw.MessageDialog(transient_for=self, heading=f"Stop and delete {item['name']}?",
-                                       body="It was started with --rm, so Docker deletes it and what it stored inside when it stops.")
+                                       body=f"It was started with --rm, so {item['engine'].capitalize()} deletes it and what it stored inside when it stops.")
             dialog.add_response("cancel", "Cancel")
             dialog.add_response("stop", "Stop and Delete")
             dialog.set_response_appearance("stop", Adw.ResponseAppearance.DESTRUCTIVE)
@@ -690,8 +702,8 @@ class Window(Adw.ApplicationWindow):
             if self.page == "containers":
                 self.render()
                 self.fetch()
-        # Docker gives a container time to finish before it stops it.
-        self.command(["--container-" + verb, key], done, 120)
+        # A container gets some time to finish before it is stopped.
+        self.command(["--container-" + verb, item["engine"], key], done, 120)
         # Not while the button that is being removed still handles its click.
         GLib.idle_add(lambda: self.page == "containers" and self.render() and False)
 
@@ -733,7 +745,7 @@ class Window(Adw.ApplicationWindow):
         def read():
             if state["open"] and not state["reading"]:
                 state["reading"] = True
-                self.command(["--container-logs", item["id"]], done)
+                self.command(["--container-logs", item["engine"], item["id"]], done)
             return state["open"]
 
         def closed(*_):

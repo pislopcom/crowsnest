@@ -15,7 +15,7 @@ Click beside the popup, press Esc or right-click again to close it.
 ## Install
 
 Use Rust with edition 2024 and file locking support (1.89 or newer), Python 3 with PyGObject, GTK 4 and libadwaita 1.4 or newer, Sway, Waybar, procps, coreutils and iproute2.
-Git, Docker and systemd are needed only for their respective pages.
+Git, Docker or Podman, and systemd are needed only for their respective pages.
 
 1. From this folder run `scripts/build.sh`. With `--no-install` it stops after the release build, tests and headless Sway config check.
 2. Add `"custom/crowsnest"` to a Waybar module list and put this entry in the configuration object.
@@ -80,10 +80,11 @@ To remove it, undo the config changes, restart Waybar, reload Sway and run `scri
   network speed can be short. The bar follows within a few seconds. Icons need Font Awesome in the font list of Waybar's stylesheet.
   Only figures that are on are read: Git projects every five minutes, the disk every minute, containers and ports every 30 seconds.
   The choice is saved in `$XDG_CONFIG_HOME/pislop-crowsnest/bar.json`. `pislop-crowsnest bar` prints what the bar would show.
-- Containers shows the Docker containers of the selected context, grouped by Compose project or k3d cluster, with processor and memory use.
+- Containers shows Docker's containers in the selected context and your own account's Podman containers, with processor and memory use.
+  Containers of the same Compose project, pod or k3d cluster are grouped. Podman containers of root or other accounts aren't shown.
   Start, stop, restart or resume them, and read the last 500 lines of their logs, which follow while that window is open.
   A port opens in the browser. Its tooltip says when other devices may reach it. Crowsnest never deletes a container, but Docker
-  deletes one started with `--rm` when it stops, so Crowsnest asks first.
+  and Podman delete one started with `--rm` when it stops, so Crowsnest asks first.
 
 This first port lacks the [Mac app's](../README.md) alerts, automatic and lid-closed sleep controls,
 storage scans, per-app traffic and disk and battery history. It has no separate settings window.

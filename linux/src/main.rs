@@ -96,16 +96,17 @@ fn start() -> io::Result<()> {
             Ok(())
         }
         Some("--containers-json") => {
-            println!("{}", serde_json::to_string(&containers::list()?)?);
+            println!("{}", containers::list()?);
             Ok(())
         }
         Some("--containers-usage") => {
-            println!("{}", containers::usage()?);
+            println!("{}", containers::usage());
             Ok(())
         }
         Some(action) if action.starts_with("--container-") => containers::act(
             &action["--container-".len()..],
             &env::args().nth(2).unwrap_or_default(),
+            &env::args().nth(3).unwrap_or_default(),
         ),
         Some("--bar-json") => {
             println!("{}", bar::describe());

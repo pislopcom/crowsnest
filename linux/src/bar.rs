@@ -79,7 +79,7 @@ const ITEMS: [Item; 10] = [
         "containers",
         "Containers",
         "How many are running",
-        "DOCKER",
+        "CONTAINERS",
         "\u{f1b2}",
         30,
     ),
@@ -197,7 +197,6 @@ fn quick(last: &Sample, now: &Sample, settings: &Settings) -> Values {
     ])
 }
 fn slow(key: &str) -> io::Result<String> {
-    let lines = |text: String| text.lines().filter(|l| !l.is_empty()).count().to_string();
     let count = |rows: Vec<Value>, wanted: fn(&Value) -> bool| {
         rows.iter()
             .filter(|r| wanted(&r["status"]))
@@ -215,7 +214,7 @@ fn slow(key: &str) -> io::Result<String> {
             .map_or(String::new(), |_| "on".into()),
         "agents" => count(agents::list()?, |s| s == "Working"),
         "projects" => count(pages::projects()?, |s| s != "clean"),
-        "containers" => lines(pages::run("docker", &["ps", "-q"])?),
+        "containers" => crate::containers::running()?.to_string(),
         _ => ports(&pages::run("ss", &["-Hlntu"])?).to_string(),
     })
 }
