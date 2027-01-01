@@ -21,6 +21,10 @@ icons = ["view-grid", "network-wired", "utilities-system-monitor", "drive-harddi
          "package-x-generic", "network-server", "network-transmit-receive", "document-open-recent",
          "preferences-desktop"]
 vertical = Gtk.Orientation.VERTICAL
+engines = {"docker": "Docker", "podman": "Podman"}
+# Each container engine has a stripe in its own colour.
+css = """.engine { border-left: 4px solid; padding-left: 16px; }
+.engine.docker { border-color: #2496ed; } .engine.podman { border-color: #a347ba; }"""
 
 
 def inset(widget, n):
@@ -154,6 +158,9 @@ class Window(Adw.ApplicationWindow):
         self.next_measure = 0
         self.page = None
         self.set_icon_name("com.pislop.crowsnest")
+        style = Gtk.CssProvider()
+        style.load_from_data(css, -1)
+        Gtk.StyleContext.add_provider_for_display(self.get_display(), style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         layout = Gtk.Box()
         self.toast = Adw.ToastOverlay(child=layout)
         self.set_content(self.toast)
@@ -590,20 +597,20 @@ class Window(Adw.ApplicationWindow):
         except ValueError:
             found = dict(rows=[], problems=[dict(engine="", text=self.report)])
         rows, problems = found["rows"], found["problems"]
-        engines = {"docker": "Docker", "podman": "Podman"}
-        both = len({r["engine"] for r in rows}) > 1
         members = [(r["engine"], r["group"]) for r in rows]
+        counts = {e: (sum(r["engine"] == e and r["state"] == "running" for r in rows),
+                      sum(r["engine"] == e for r in rows)) for e in engines}
         only = self.running.get_active()
         shown = [r for r in rows if (r["state"] == "running" or not only) and query in " ".join(
             [r["name"], r["image"], r["group"], r["status"], r["engine"], *(str(p["port"]) for p in r["ports"])]).casefold()]
         # Times and usage change all the time. Rows are only built again when something else does,
         # such as the exit code or health in the status.
-        shape = [problems, bool(self.report), dict(self.busy), members, [
+        shape = [problems, bool(self.report), dict(self.busy), members, counts, [
             {**r, "status": re.findall(r"\(.*?\)", r["status"])} for r in shown]]
         if shape != self.shape:
             self.shape = shape
             place = self.browser.get_vadjustment().get_value()
-            self.build_containers(shown, problems, members)
+            self.build_containers(shown, problems, members, counts)
             GLib.idle_add(self.browser.get_vadjustment().set_value, place)
         if self.report:
             count = sum(r["state"] == "running" for r in rows)
@@ -611,36 +618,58 @@ class Window(Adw.ApplicationWindow):
         else:
             self.summary.set_label("Loading…")
         for item in shown:
-            parts = [engines[item["engine"]]] * both + [item["image"], item["status"]]
+            parts = [item["image"], item["status"]]
             if item["state"] == "running" and item["id"] in self.usage:
                 parts.append(self.usage[item["id"]])
             self.container_rows[item["id"]].set_subtitle("  ·  ".join(parts))
 
-    def build_containers(self, shown, problems, members):
+    def build_containers(self, shown, problems, members, counts):
         while child := self.items.get_first_child():
             self.items.remove(child)
         self.container_rows = {}
-        groups = {}
-        for item in shown:
-            key = (item["engine"], item["group"])
-            # A project with one container needs no heading of its own.
-            groups.setdefault(key if item["group"] and members.count(key) > 1 else ("", ""), []).append(item)
-        # Groups with something running come first, and containers without a group last.
-        for name in sorted(groups, key=lambda g: (not g[1], all(r["state"] != "running" for r in groups[g]), g[1], g[0])):
-            title = name[1] or ("Other containers" if len(groups) > 1 else "Containers")
-            group = Adw.PreferencesGroup(title=GLib.markup_escape_text(title))
+        failed = {p["engine"]: p["text"] for p in problems}
+        # With only one engine there is nothing to tell apart.
+        split = sum(bool(counts[e][1]) or title in failed for e, title in engines.items()) > 1
+        for engine, title in engines.items():
+            rows = [r for r in shown if r["engine"] == engine]
+            problem = failed.pop(title, None)
+            if not rows and not problem:
+                continue
+            section = self.items
+            if split:
+                section = Gtk.Box(orientation=vertical, spacing=12, margin_bottom=18, css_classes=["engine", engine])
+                top = Gtk.Box(spacing=12)
+                top.append(Gtk.Label(label=title, xalign=0, hexpand=True, css_classes=["title-2"]))
+                top.append(Gtk.Label(label="Unavailable" if problem else "{} of {} running".format(*counts[engine]),
+                                     css_classes=["error" if problem else "dim-label"]))
+                section.append(top)
+                self.items.append(section)
+            self.build_groups(section, rows, members)
+            if problem:
+                group = Adw.PreferencesGroup()
+                group.add(Adw.ActionRow(title=problem, use_markup=False))
+                section.append(group)
+        hint = next(iter(failed.values()), "")
+        if not hint and self.report and not shown and (members or not problems):
+            hint = "No matching containers" if members else "No containers yet"
+        if hint:
+            group = Adw.PreferencesGroup()
+            group.add(Adw.ActionRow(title=hint, use_markup=False))
             self.items.append(group)
+
+    def build_groups(self, section, rows, members):
+        groups = {}
+        for item in rows:
+            # A project with one container needs no heading of its own.
+            own = item["group"] and members.count((item["engine"], item["group"])) > 1
+            groups.setdefault(item["group"] if own else "", []).append(item)
+        # Groups with something running come first, and containers without a group last.
+        for name in sorted(groups, key=lambda g: (not g, all(r["state"] != "running" for r in groups[g]), g)):
+            title = name or ("Other containers" if len(groups) > 1 else "")
+            group = Adw.PreferencesGroup(title=GLib.markup_escape_text(title))
+            section.append(group)
             for item in groups[name]:
                 group.add(self.container_row(item))
-        if self.report and not shown and (members or not problems):
-            group = Adw.PreferencesGroup()
-            group.add(Adw.ActionRow(title="No matching containers" if members else "No containers yet"))
-            self.items.append(group)
-        if problems:
-            group = Adw.PreferencesGroup(title="Not available")
-            for problem in problems:
-                group.add(Adw.ActionRow(title=problem["engine"] or "Containers", subtitle=problem["text"], use_markup=False))
-            self.items.append(group)
 
     def container_row(self, item):
         state, key, center = item["state"], item["id"], Gtk.Align.CENTER

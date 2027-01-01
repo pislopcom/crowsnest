@@ -56,7 +56,13 @@ window.report, window.usage = json.dumps(dict(rows=rows, problems=[])), {"0a": "
 window.render()
 assert window.summary.get_label() == "1 of 3 running"
 kept = window.container_rows["0a"]
-assert kept.get_subtitle().startswith("Docker")
+def sections():
+    found, child = [], window.items.get_first_child()
+    while child:
+        found += [name for name in ("docker", "podman") if child.has_css_class(name)]
+        child = child.get_next_sibling()
+    return found
+assert sections() == ["docker", "podman"]
 assert kept.get_subtitle().endswith("3 MiB")
 window.usage = {"0a": "2.00% CPU · 4 MiB"}
 window.render()
@@ -80,6 +86,10 @@ assert window.summary.get_label() == "Unavailable" and not window.container_rows
 window.report = json.dumps(dict(rows=rows[1:2], problems=[dict(engine="Docker", text="cannot connect")]))
 window.render()
 assert window.summary.get_label() == "0 of 1 running" and list(window.container_rows) == ["0b"]
+assert sections() == ["docker", "podman"]
+window.report = json.dumps(dict(rows=rows[1:2], problems=[]))
+window.render()
+assert sections() == []
 window.select(6)
 window.report = json.dumps([dict(name="Example", folder="/sample", detail="Codex",
                                  status="Working", time=1767225600)])
