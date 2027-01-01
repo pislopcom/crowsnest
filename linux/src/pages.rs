@@ -151,7 +151,23 @@ fn report(rows: Vec<Value>) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+fn stop_timer() -> io::Result<()> {
+    let out = Command::new("systemctl")
+        .args(["--user", "stop", AWAKE])
+        .output()
+        .map_err(|e| io::Error::other(format!("systemctl: {e}")))?;
+    // 5: there is no such unit, so no timer is running.
+    if out.status.success() || out.status.code() == Some(5) {
+        return Ok(());
+    }
+    Err(io::Error::other(format!(
+        "systemctl: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    )))
+}
+/// Starts a timer in place of the last one, or only stops it.
 pub fn keep(minutes: Option<u32>) -> io::Result<String> {
+    stop_timer()?;
     if let Some(n) = minutes {
         run(
             "systemd-run",
@@ -171,7 +187,6 @@ pub fn keep(minutes: Option<u32>) -> io::Result<String> {
             "Requested {n} minutes. Check Stay Awake for active inhibitors."
         ))
     } else {
-        run("systemctl", &["--user", "stop", AWAKE])?;
         Ok("Stopped".into())
     }
 }

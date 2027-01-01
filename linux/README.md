@@ -49,7 +49,9 @@ To remove it, undo the config changes, restart Waybar, reload Sway and run `scri
   Processor & Memory ranks processes by lifetime CPU percentage and resident memory. Storage lists mounted filesystems.
   Battery includes watts and health when the driver supplies them.
 - Stay Awake lists inhibitors and can request 30 minutes or two hours through the systemd user manager.
-  Stop the current timer before starting another. Closing the menu leaves the timer running.
+  A new timer replaces the current one. Closing the menu leaves the timer running.
+  swayidle follows the timer only when its command has a `before-sleep`, `after-resume`, `lock`, `unlock` or `idlehint` entry.
+  With only `timeout` entries it still locks the screen or turns it off.
 - Projects checks the folders you add and their immediate subfolders every 30 seconds while visible.
   Only choose trusted locations. Git reads the current branch, local tracking counts, changes and stashes.
   No fetch is performed. Click a repository to open its folder. The minus button only stops watching.

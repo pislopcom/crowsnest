@@ -7,7 +7,7 @@ use metrics::{Sample, delta};
 use std::{
     env,
     io::{self, Write},
-    process::{Command, Stdio},
+    process::{Command, ExitCode, Stdio},
     thread,
     time::Duration,
 };
@@ -75,7 +75,16 @@ fn menu() -> io::Result<()> {
     }
     Ok(())
 }
-fn main() -> io::Result<()> {
+fn main() -> ExitCode {
+    match start() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+fn start() -> io::Result<()> {
     match env::args().nth(1).as_deref() {
         Some("--agents-json") => {
             println!("{}", serde_json::to_string(&agents::list()?)?);
