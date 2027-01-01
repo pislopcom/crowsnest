@@ -24,6 +24,7 @@ vertical = Gtk.Orientation.VERTICAL
 engines = {"docker": "Docker", "podman": "Podman"}
 # Each container engine has a stripe in its own colour.
 css = """.engine { border-left: 4px solid; padding-left: 16px; }
+.engine > button { padding: 4px 8px; margin-left: -8px; }
 .engine.docker { border-color: #2496ed; } .engine.podman { border-color: #a347ba; }"""
 
 
@@ -242,6 +243,11 @@ class Window(Adw.ApplicationWindow):
             pass
         except (ValueError, OSError) as exc:
             self.toast.add_toast(Adw.Toast(title=str(exc)))
+        self.collapsed = set()
+        try:
+            self.collapsed = set(engines) & set(json.loads(self.config.with_name("containers.json").read_text())["collapsed"])
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
         tools = Gtk.Box(spacing=8)
         self.tools = tools
         self.summary = Gtk.Label(xalign=0, hexpand=True, wrap=True, css_classes=["heading"])
@@ -605,12 +611,12 @@ class Window(Adw.ApplicationWindow):
             [r["name"], r["image"], r["group"], r["status"], r["engine"], *(str(p["port"]) for p in r["ports"])]).casefold()]
         # Times and usage change all the time. Rows are only built again when something else does,
         # such as the exit code or health in the status.
-        shape = [problems, bool(self.report), dict(self.busy), members, counts, [
+        shape = [problems, bool(self.report), dict(self.busy), members, counts, bool(query), [
             {**r, "status": re.findall(r"\(.*?\)", r["status"])} for r in shown]]
         if shape != self.shape:
             self.shape = shape
             place = self.browser.get_vadjustment().get_value()
-            self.build_containers(shown, problems, members, counts)
+            self.build_containers(shown, problems, members, counts, bool(query))
             GLib.idle_add(self.browser.get_vadjustment().set_value, place)
         if self.report:
             count = sum(r["state"] == "running" for r in rows)
@@ -623,7 +629,7 @@ class Window(Adw.ApplicationWindow):
                 parts.append(self.usage[item["id"]])
             self.container_rows[item["id"]].set_subtitle("  ·  ".join(parts))
 
-    def build_containers(self, shown, problems, members, counts):
+    def build_containers(self, shown, problems, members, counts, searching):
         while child := self.items.get_first_child():
             self.items.remove(child)
         self.container_rows = {}
@@ -639,11 +645,20 @@ class Window(Adw.ApplicationWindow):
             if split:
                 section = Gtk.Box(orientation=vertical, spacing=12, margin_bottom=18, css_classes=["engine", engine])
                 top = Gtk.Box(spacing=12)
+                arrow = Gtk.Image()
+                top.append(arrow)
                 top.append(Gtk.Label(label=title, xalign=0, hexpand=True, css_classes=["title-2"]))
                 top.append(Gtk.Label(label="Unavailable" if problem else "{} of {} running".format(*counts[engine]),
                                      css_classes=["error" if problem else "dim-label"]))
-                section.append(top)
+                heading = Gtk.Button(child=top, css_classes=["flat"])
+                section.append(heading)
                 self.items.append(section)
+                content = Gtk.Box(orientation=vertical, spacing=12)
+                section.append(content)
+                section = content
+                # A search shows what it finds, also in a collapsed section.
+                self.expand(heading, arrow, content, searching or engine not in self.collapsed)
+                heading.connect("clicked", self.toggle_engine, arrow, content, engine, searching)
             self.build_groups(section, rows, members)
             if problem:
                 group = Adw.PreferencesGroup()
@@ -656,6 +671,19 @@ class Window(Adw.ApplicationWindow):
             group = Adw.PreferencesGroup()
             group.add(Adw.ActionRow(title=hint, use_markup=False))
             self.items.append(group)
+
+    def expand(self, heading, arrow, content, on):
+        content.set_visible(on)
+        arrow.set_from_icon_name("pan-down-symbolic" if on else "pan-end-symbolic")
+        heading.set_tooltip_text("Collapse" if on else "Expand")
+        heading.update_state([Gtk.AccessibleState.EXPANDED], [int(on)])
+
+    def toggle_engine(self, heading, arrow, content, engine, searching):
+        on = not content.get_visible()
+        self.expand(heading, arrow, content, on)
+        if not searching:
+            self.collapsed = self.collapsed - {engine} if on else self.collapsed | {engine}
+            self.save(self.config.with_name("containers.json"), dict(collapsed=sorted(self.collapsed)))
 
     def build_groups(self, section, rows, members):
         groups = {}

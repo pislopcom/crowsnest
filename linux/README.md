@@ -81,7 +81,8 @@ To remove it, undo the config changes, restart Waybar, reload Sway and run `scri
   Only figures that are on are read: Git projects every five minutes, the disk every minute, containers and ports every 30 seconds.
   The choice is saved in `$XDG_CONFIG_HOME/pislop-crowsnest/bar.json`. `pislop-crowsnest bar` prints what the bar would show.
 - Containers shows Docker's containers in the selected context and your own account's Podman containers, with processor and memory use.
-  When both are in use, each has a section of its own. Containers of the same Compose project, pod or k3d cluster are grouped. Podman containers of root or other accounts aren't shown.
+  When both are in use, each has a section of its own. Click its heading to collapse it.
+  Containers of the same Compose project, pod or k3d cluster are grouped. Podman containers of root or other accounts aren't shown.
   Start, stop, restart or resume them, and read the last 500 lines of their logs, which follow while that window is open.
   A port opens in the browser. Its tooltip says when other devices may reach it. Crowsnest never deletes a container, but Docker
   and Podman delete one started with `--rm` when it stops, so Crowsnest asks first.

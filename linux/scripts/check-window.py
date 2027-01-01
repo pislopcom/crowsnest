@@ -64,6 +64,22 @@ def sections():
     return found
 assert sections() == ["docker", "podman"]
 assert kept.get_subtitle().endswith("3 MiB")
+with tempfile.TemporaryDirectory() as temp:
+    window.config, window.collapsed = Path(temp) / "projects.json", set()
+    section = window.items.get_first_child()
+    section.get_first_child().emit("clicked")
+    assert not section.get_last_child().get_visible()
+    assert json.loads((Path(temp) / "containers.json").read_text()) == {"collapsed": ["docker"]}
+    window.search.set_text("web")
+    window.render()
+    assert window.items.get_first_child().get_last_child().get_visible()
+    window.search.set_text("")
+    window.render()
+    section = window.items.get_first_child()
+    assert not section.get_last_child().get_visible()
+    section.get_first_child().emit("clicked")
+    assert section.get_last_child().get_visible() and not window.collapsed
+kept = window.container_rows["0a"]
 window.usage = {"0a": "2.00% CPU · 4 MiB"}
 window.render()
 assert window.container_rows["0a"] is kept and kept.get_subtitle().endswith("4 MiB")
