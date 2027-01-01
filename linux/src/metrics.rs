@@ -155,19 +155,6 @@ impl Sample {
             up: rate(1),
         }
     }
-    pub fn summary(&self, last: &Self, traffic: &Traffic) -> String {
-        let f = self.figures(last, traffic);
-        format!(
-            "CPU {}%   RAM {}%   ↓ {}/s   ↑ {}/s   {}",
-            f.cpu,
-            f.memory,
-            size(f.down),
-            size(f.up),
-            self.battery
-        )
-        .trim_end()
-        .into()
-    }
 }
 #[cfg(test)]
 mod tests {

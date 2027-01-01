@@ -192,7 +192,7 @@ pub fn keep(what: &str) -> io::Result<String> {
 }
 pub fn show(key: &str) -> io::Result<String> {
     let text = match key {
-        "overview" => crate::sample_once()?,
+        "overview" => crate::overview::summary(&crate::overview::page()?),
         "agents" => report(crate::agents::list()?),
         "projects" => report(projects()?),
         "containers" => crate::containers::table()?,

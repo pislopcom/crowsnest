@@ -26,11 +26,14 @@ icons = ["view-grid", "network-wired", "utilities-system-monitor", "drive-harddi
 vertical = Gtk.Orientation.VERTICAL
 engines = {"docker": "Docker", "podman": "Podman"}
 # The pages that Crowsnest describes as figures, charts and rows.
-described = ("network", "cpu", "storage", "battery", "awake", "data", "history")
+described = ("overview", "network", "cpu", "storage", "battery", "awake", "data", "history")
 # Each container engine has a stripe in its own colour.
 css = """.engine { border-left: 4px solid; padding-left: 16px; }
 .engine > button { padding: 4px 8px; margin-left: -8px; }
 .figure { padding: 14px; }
+.tile { padding: 14px; font-weight: normal; }
+.board trough { min-width: 60px; }
+.attention { border-left: 4px solid var(--warning-color); padding-left: 12px; }
 .engine.docker { border-color: #2496ed; } .engine.podman { border-color: #a347ba; }"""
 
 
@@ -52,7 +55,7 @@ class Chart(Gtk.Box):
         box = inset(Gtk.Box(orientation=vertical, spacing=8), 14)
         box.set_hexpand(True)
         self.append(box)
-        top = Gtk.Box(spacing=12)
+        top = self.top = Gtk.Box(spacing=12)
         box.append(top)
         self.name = Gtk.Label(xalign=0, css_classes=["heading"])
         self.value = Gtk.Label(xalign=0, css_classes=["numeric"])
@@ -359,28 +362,17 @@ class Window(Adw.ApplicationWindow):
         view.add_top_bar(header)
         body = inset(Gtk.Box(orientation=vertical, spacing=18), 24)
         view.set_content(body)
-        self.grid = Gtk.Grid(column_spacing=16, row_spacing=16, column_homogeneous=True)
-        self.dashboard = Gtk.ScrolledWindow(child=self.grid, vexpand=True)
-        body.append(self.dashboard)
-        self.cards = []
-        for i, (name, target) in enumerate([("Processor", 2), ("Memory", 2), ("Download", 1),
-                                             ("Upload", 1), ("Root disk used", 3), ("Battery", 4)]):
-            box = Gtk.Box(orientation=vertical, spacing=10)
-            top = Gtk.Box(spacing=8)
-            top.append(Gtk.Image(icon_name=icons[target] + "-symbolic", css_classes=["accent"]))
-            top.append(Gtk.Label(label=name, hexpand=True, xalign=0))
-            top.append(Gtk.Image(icon_name="go-next-symbolic", css_classes=["dim-label"]))
-            box.append(top)
-            value = Gtk.Label(label="—", xalign=0, css_classes=["title-1"])
-            box.append(value)
-            meter = Gtk.ProgressBar()
-            if i not in (2, 3):
-                box.append(meter)
-            self.cards.append((value, meter))
-            button = Gtk.Button(child=inset(box, 12), css_classes=["card"], cursor=None)
-            button.set_cursor_from_name("pointer")
-            button.connect("clicked", lambda _, n=target: self.select(n))
-            self.grid.attach(button, i % 2, i // 2, 1, 1)
+        self.board = Gtk.Box(orientation=vertical, spacing=16, css_classes=["board"])
+        self.dashboard = Gtk.ScrolledWindow(child=self.board, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
+        # In a narrow window, what is side by side goes below each other.
+        self.frame = Adw.BreakpointBin(child=self.dashboard, vexpand=True, width_request=200, height_request=150)
+        self.narrow, self.pairs = False, []
+        point = Adw.Breakpoint.new(Adw.BreakpointCondition.parse("max-width: 620px"))
+        point.connect("apply", lambda *_: self.set_narrow(True))
+        point.connect("unapply", lambda *_: self.set_narrow(False))
+        self.frame.add_breakpoint(point)
+        body.append(self.frame)
+        self.cards, self.board_shape, self.board_rows, self.board_charts = {}, None, [], []
         self.choices = Gtk.Box(orientation=vertical, spacing=18)
         self.bar_page = Gtk.ScrolledWindow(child=self.choices, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.preview = Gtk.Label(wrap=True, css_classes=["title-3"])
@@ -433,7 +425,7 @@ class Window(Adw.ApplicationWindow):
         GLib.idle_add(self.look_ahead)
         self.timer = GLib.timeout_add_seconds(5, self.tick)
         self.charts_follow = Adw.StyleManager.get_default().connect(
-            "notify::dark", lambda *_: [chart.repaint() for chart in self.charts])
+            "notify::dark", lambda *_: [chart.repaint() for chart in self.charts + self.board_charts])
         self.connect("close-request", self.close_timer)
 
     def close_timer(self, *_):
@@ -455,7 +447,7 @@ class Window(Adw.ApplicationWindow):
             self.report, updated = "", "Loading…"
         self.title.set_subtitle(updated)
         self.search.set_text("")
-        self.dashboard.set_visible(self.page == "overview")
+        self.frame.set_visible(self.page == "overview")
         self.bar_page.set_visible(self.page == "bar")
         self.search.set_visible(self.page not in ("overview", "history", "bar"))
         browse = self.page not in ("overview", "bar")
@@ -477,9 +469,9 @@ class Window(Adw.ApplicationWindow):
     def tick(self):
         if self.page not in ("projects", "storage"):
             self.fetch()
-        elif GLib.get_monotonic_time() >= self.next_scan:
+        if self.page in ("projects", "storage", "overview") and GLib.get_monotonic_time() >= self.next_scan:
             self.next_scan = GLib.get_monotonic_time() + 30000000
-            self.fetch()
+            self.fetch("projects" if self.page == "overview" else None)
         return True
 
     def look_ahead(self):
@@ -524,6 +516,9 @@ class Window(Adw.ApplicationWindow):
             self.known.pop(key, None)
         self.look_ahead()
         if key != self.page:
+            # The dashboard also tells about the projects.
+            if key == "projects" and self.page == "overview":
+                self.render()
             return
         if key == "projects" and roots != tuple(self.roots) or key in described and chosen != (
                 self.spans.get(key, ""), self.link if key == "data" else ""):
@@ -535,19 +530,6 @@ class Window(Adw.ApplicationWindow):
             if self.bar_changed:
                 self.bar_changed = False
                 self.fetch()
-            return
-        if key == "overview" and ok:
-            disk = shutil.disk_usage("/")
-            parts = re.split("   +", message)
-            values = [part.split(" ", 1)[1] for part in parts[:4]]
-            values.extend([f"{disk.used / disk.total:.0%}", parts[4].split()[1] if len(parts) > 4 else "N/A"])
-            for (label, meter), value in zip(self.cards, values):
-                label.set_label(value)
-                if value.endswith("%"):
-                    meter.set_fraction(float(value[:-1]) / 100)
-            return
-        if key == "overview":
-            self.toast.add_toast(Adw.Toast(title=message))
             return
         if key == "containers" and ok:
             self.measure()
@@ -567,7 +549,9 @@ class Window(Adw.ApplicationWindow):
         if self.page == "ports":
             self.show_ports(query)
             return
-        if self.page in described:
+        if self.page == "overview":
+            self.show_board()
+        elif self.page in described:
             self.show_described(query)
 
     def pick(self, *_):
@@ -1025,6 +1009,118 @@ class Window(Adw.ApplicationWindow):
         window.present()
         return window
 
+    def set_narrow(self, narrow):
+        self.narrow = narrow
+        for pair in self.pairs:
+            pair.set_orientation(vertical if narrow else Gtk.Orientation.HORIZONTAL)
+
+    def project_card(self):
+        """Made here, as looking at every project takes longer than the rest and happens less often."""
+        report, _, roots = self.known.get("projects", ("", "", None))
+        if not self.roots:
+            return dict(page="projects", value="None", detail="Add a folder to watch")
+        if not report or roots != tuple(self.roots):
+            return dict(page="projects", value="…", detail="Looking")
+        rows = json.loads(report)
+        loose = [Path(r["folder"]).name for r in rows if r["status"] != "clean"]
+        more = f" and {len(loose) - 2} more" if len(loose) > 2 else ""
+        return dict(page="projects", value=f"{len(loose)} to tidy" if loose else "All tidy",
+                    detail=", ".join(loose[:2]) + more if loose else f"{len(rows)} project{'s' if len(rows) != 1 else ''}")
+
+    def show_board(self):
+        if not self.report:
+            return
+        try:
+            page = json.loads(self.report)
+        except ValueError:
+            page = dict(warnings=[dict(title="The overview is unavailable", about=self.report, value="")], charts=[], cards=[], sections=[])
+        else:
+            page["cards"].insert(-2, self.project_card())
+        warnings, charts, cards, sections = page["warnings"], page["charts"], page["cards"], page["sections"]
+        shape = [["go" in w for w in warnings], [c["page"] for c in charts], [[c["page"], "share" in c] for c in cards],
+                 [[s["title"], s["about"], ["share" in r for r in s["rows"]]] for s in sections]]
+        if shape != self.board_shape:
+            place = self.dashboard.get_vadjustment().get_value()
+            self.board_shape = shape
+            self.build_board(warnings, charts, cards, sections)
+            GLib.idle_add(self.dashboard.get_vadjustment().set_value, place)
+        for widget, chart in zip(self.board_charts, charts):
+            widget.show(chart)
+        for card in cards:
+            value, detail, meter = self.cards[card["page"]]
+            value.set_label(card["value"])
+            detail.set_label(card["detail"])
+            detail.set_tooltip_text(card["detail"])
+            if meter:
+                meter.set_fraction(min(1, max(0, card["share"])))
+            for widget in (value, meter):
+                for tone in ("warning", "error") if widget else ():
+                    (widget.add_css_class if card.get("tone") == tone else widget.remove_css_class)(tone)
+        for row, item in zip(self.board_rows, [*warnings, *(r for s in sections for r in s["rows"])]):
+            self.fill_row(row, item)
+
+    def build_board(self, warnings, charts, cards, sections):
+        while child := self.board.get_first_child():
+            self.board.remove(child)
+        self.cards, self.board_rows, self.board_charts, self.pairs = {}, [], [], []
+        names, symbols = dict(pages), dict(zip((key for key, _ in pages), icons))
+
+        def add_rows(title, about, rows):
+            group = Adw.PreferencesGroup(title=title, description=about, valign=Gtk.Align.START)
+            sizes = group.values = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
+            for item in rows:
+                row = self.described_row(item)
+                if row.meter:
+                    row.meter.set_size_request(80, -1)
+                    sizes.add_widget(row.value)
+                self.board_rows.append(row)
+                group.add(row)
+            return group
+        if warnings:
+            group = add_rows("Needs attention", "", warnings)
+            group.add_css_class("attention")
+            group.set_margin_start(2)
+            self.board.append(group)
+
+        def side_by_side(widgets):
+            box = Gtk.Box(spacing=18, homogeneous=True, margin_start=3, margin_end=3)
+            for widget in widgets:
+                box.append(widget)
+            self.pairs.append(box)
+            self.set_narrow(self.narrow)
+            self.board.append(box)
+        for chart in charts:
+            widget = Chart()
+            widget.area.set_content_height(110)
+            more = Gtk.Button(icon_name="go-next-symbolic", tooltip_text=f"Show {names[chart['page']]}", css_classes=["flat", "circular"])
+            more.connect("clicked", lambda _, page=chart["page"]: self.act("page", page))
+            widget.top.append(more)
+            self.board_charts.append(widget)
+        side_by_side(self.board_charts)
+        grid = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, column_spacing=12, row_spacing=12,
+                           min_children_per_line=2, max_children_per_line=4)
+        for card in cards:
+            box = Gtk.Box(orientation=vertical, spacing=6)
+            top = Gtk.Box(spacing=8)
+            top.append(Gtk.Image(icon_name=symbols[card["page"]] + "-symbolic", css_classes=["dim-label"]))
+            top.append(Gtk.Label(label=names[card["page"]], xalign=0, css_classes=["dim-label"]))
+            box.append(top)
+            value = Gtk.Label(xalign=0, css_classes=["title-3", "numeric"], ellipsize=Pango.EllipsizeMode.END,
+                              max_width_chars=10)
+            detail = Gtk.Label(xalign=0, yalign=0, vexpand=True, css_classes=["dim-label", "caption"], wrap=True, lines=2,
+                               wrap_mode=Pango.WrapMode.WORD_CHAR, ellipsize=Pango.EllipsizeMode.END, max_width_chars=16)
+            meter = Gtk.ProgressBar() if "share" in card else None
+            for widget in (value, meter, detail):
+                if widget:
+                    box.append(widget)
+            button = Gtk.Button(child=box, css_classes=["card", "tile"], width_request=165)
+            button.set_cursor_from_name("pointer")
+            button.connect("clicked", lambda _, page=card["page"]: self.act("page", page))
+            grid.append(Gtk.FlowBoxChild(child=button, focusable=False))
+            self.cards[card["page"]] = (value, detail, meter)
+        self.board.append(grid)
+        side_by_side([add_rows(s["title"], s["about"], s["rows"]) for s in sections])
+
     def show_described(self, query):
         """Draw the page that Crowsnest described. Widgets stay as long as the page keeps its shape."""
         if not self.report:
@@ -1173,7 +1269,9 @@ class Window(Adw.ApplicationWindow):
     def act(self, what, arg):
         """Do what a button or row of a described page says, once its click is over."""
         def later():
-            if what == "copy":
+            if what == "page":
+                self.select([key for key, _ in pages].index(arg))
+            elif what == "copy":
                 self.copy(arg)
             elif what == "folder":
                 self.open_folder(arg)

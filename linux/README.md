@@ -35,7 +35,7 @@ Git, Docker or Podman, and systemd are needed only for their respective pages.
    After an update the bar switches to the new version by itself within a few seconds.
 
 For terminal use, run `~/.local/bin/pislop-crowsnest --help` for page names. With no arguments it opens the window.
-Use `overview` for a one-second sample or `--menu` for the optional fuzzel menu.
+Use `overview` for everything at a glance or `--menu` for the optional fuzzel menu.
 After building, `python3 scripts/check-window.py` briefly opens a test window on the current display.
 To remove it, undo the config changes, restart Waybar, reload Sway and run `scripts/uninstall.sh`. History stays on disk.
 
@@ -43,6 +43,9 @@ To remove it, undo the config changes, restart Waybar, reload Sway and run `scri
 
 - The bar updates every five seconds. Network speed uses interfaces with a device in sysfs when available.
   Otherwise it sums all interfaces except loopback, which can count tunnel traffic twice.
+- Overview shows what needs attention, the last 10 minutes of processor, memory and network, a card for every other page, the busiest
+  programs and the open agent sessions. Attention is for a low battery, a disk over 90% full, memory that programs often wait for, and
+  containers that are unhealthy or keep restarting. Everything leads to its page. Projects are looked at every 30 seconds.
 - Network shows the speed of each connection and tunnel, which one leads to the internet, your addresses, and the busiest apps.
   Apps are measured over a second and only by their TCP connections, as Linux doesn't count UDP per app.
   Your public address comes from Mullvad when that is connected. Otherwise "Look up" asks api.ipify.org, only when you click it.

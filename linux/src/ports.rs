@@ -350,12 +350,10 @@ fn containers() -> Vec<Value> {
     let Ok(Ok(mut found)) = receive.recv_timeout(Duration::from_secs(4)) else {
         return vec![];
     };
-    let mut rows = match found["rows"].take() {
+    match found["rows"].take() {
         Value::Array(rows) => rows,
         _ => vec![],
-    };
-    rows.retain(|r| r["state"] == "running");
-    rows
+    }
 }
 fn folder(pid: u32) -> Option<String> {
     let path = fs::read_link(format!("/proc/{pid}/cwd")).ok()?;
@@ -487,16 +485,19 @@ fn rows(
         })
         .collect()
 }
-pub fn list() -> io::Result<Value> {
+/// With the containers, when they are known already.
+pub fn list(known: Option<Vec<Value>>) -> io::Result<Value> {
     let (networks, firewall) = thread::scope(|scope| {
         let firewall = scope.spawn(Firewall::read);
         (Networks::read(), firewall.join().unwrap_or(None))
     });
     let (sockets, networks) = (sockets()?, networks?);
-    let containers = match sockets.iter().any(for_container) {
-        true => containers(),
-        false => vec![],
+    let mut containers = match known {
+        Some(all) => all,
+        None if sockets.iter().any(for_container) => containers(),
+        None => vec![],
     };
+    containers.retain(|c| c["state"] == "running");
     let range = fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range").unwrap_or_default();
     let mut ends = range.split_whitespace().filter_map(|n| n.parse().ok());
     let temporary = (ends.next().unwrap_or(32768), ends.next().unwrap_or(60999));
@@ -532,7 +533,7 @@ pub fn list() -> io::Result<Value> {
 }
 /// For the terminal.
 pub fn table() -> io::Result<String> {
-    let found = list()?;
+    let found = list(None)?;
     let mut lines: Vec<String> = vec![];
     let all = found["rows"].as_array().map_or(&[][..], |r| r);
     for (key, title) in SECTIONS {

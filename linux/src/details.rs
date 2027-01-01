@@ -16,6 +16,7 @@ use std::{
 
 pub fn page(key: &str, span: &str, link: &str) -> Option<io::Result<Value>> {
     Some(match key {
+        "overview" => crate::overview::page(),
         "network" => network(),
         "cpu" => processor(),
         "storage" => crate::storage::volumes(),
@@ -195,13 +196,13 @@ fn app(pid: u32, all: &HashMap<u32, Process>, files: &HashMap<u32, std::path::Pa
         _ => name,
     }
 }
-struct Load {
+pub struct Load {
     /// Share of the whole processor, and bytes of memory.
     apps: Vec<(String, f64, u64)>,
-    figures: metrics::Figures,
+    pub figures: metrics::Figures,
 }
 impl Load {
-    fn measure() -> io::Result<Self> {
+    pub fn measure() -> io::Result<Self> {
         let (last, before) = (Sample::read()?, processes());
         thread::sleep(crate::measuring());
         let (now, after) = (Sample::read()?, processes());
@@ -228,7 +229,7 @@ impl Load {
             figures: now.figures(&last, &delta(&last.net, &now.net)),
         })
     }
-    fn busiest(&mut self, count: usize) -> Vec<Value> {
+    pub fn busiest(&mut self, count: usize) -> Vec<Value> {
         self.apps
             .sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         let most = self.apps.first().map_or(0., |a| a.1).max(0.001);
@@ -249,13 +250,7 @@ fn processor() -> io::Result<Value> {
     let bytes = |key: &str| metrics::kb(&info, key).unwrap_or(0) * 1024;
     let total = bytes("MemTotal:");
     let swapped = bytes("SwapTotal:").saturating_sub(bytes("SwapFree:"));
-    let pressure = match pressure(&fs::read_to_string("/proc/pressure/memory").unwrap_or_default())
-    {
-        Some(p) if p < 1. => "Low",
-        Some(p) if p < 10. => "Some",
-        Some(_) => "High",
-        None => "Unknown",
-    };
+    let pressure = memory_pressure();
     let cores = thread::available_parallelism().map_or(1, |n| n.get());
     let average = fs::read_to_string("/proc/loadavg")?;
     let busiest = load.busiest(8);
@@ -265,12 +260,6 @@ fn processor() -> io::Result<Value> {
     let memory = memory
         .map(|(name, _, n)| bar(row(name, "", size(*n)), *n as f64 / most))
         .collect();
-    let show = |m: &history::Moment| {
-        (
-            vec![m.1, m.2],
-            format!("Processor {}%   Memory {}%", m.1, m.2),
-        )
-    };
     Ok(json!({
     "summary":format!("Processor at {}%, memory at {}%", load.figures.cpu, load.figures.memory),
     "figures":[
@@ -282,11 +271,32 @@ fn processor() -> io::Result<Value> {
         }),
         figure("Waiting or running", average.split(' ').next().unwrap_or_default(), "processes on average, last minute"),
     ],
-    "charts":[recent("Last 10 minutes", &["Processor", "Memory"], show, true)],
+    "charts":[processor_chart()],
     "sections":[
         section("Using the processor most", "Share of the whole computer, measured over a second. Other tools often count per core.", busiest),
         section("Using the most memory", "Memory of their own, without what programs share or what was moved to swap.", memory),
     ]}))
+}
+pub fn memory_pressure() -> &'static str {
+    match pressure(&fs::read_to_string("/proc/pressure/memory").unwrap_or_default()) {
+        Some(p) if p < 1. => "Low",
+        Some(p) if p < 10. => "Some",
+        Some(_) => "High",
+        None => "Unknown",
+    }
+}
+pub fn processor_chart() -> Value {
+    let show = |m: &history::Moment| {
+        (
+            vec![m.1, m.2],
+            format!("Processor {}%   Memory {}%", m.1, m.2),
+        )
+    };
+    recent("Last 10 minutes", &["Processor", "Memory"], show, true)
+}
+pub fn network_chart() -> Value {
+    let show = |m: &history::Moment| (vec![m.3, m.4], both([m.3, m.4], "/s"));
+    recent("Last 10 minutes", &["Download", "Upload"], show, false)
 }
 /// The share of time in the last minute that something had to wait for memory.
 fn pressure(text: &str) -> Option<f64> {
@@ -296,7 +306,8 @@ fn pressure(text: &str) -> Option<f64> {
 
 // Battery
 
-fn battery() -> io::Result<Value> {
+/// Level, power, time left and health, without the programs.
+pub fn battery_state() -> Value {
     let mut figures = vec![];
     let mut details = vec![];
     let mut summary = String::new();
@@ -380,20 +391,24 @@ fn battery() -> io::Result<Value> {
             details.push(row("Temperature", "", format!("{:.0} °C", t / 10.)));
         }
     }
-    if figures.is_empty() {
+    json!({"summary":summary,"figures":figures,"sections":[section("Battery", "", details)]})
+}
+fn battery() -> io::Result<Value> {
+    let mut page = battery_state();
+    if page["figures"][0].is_null() {
         let none = "Linux reports no battery in this computer.";
         return Ok(json!({"summary":"No battery","sections":[section("Battery", none, vec![])]}));
     }
     let about = "Programs that keep the processor busy usually cost the most energy. Linux doesn’t measure energy per program.";
-    let sections = [
-        section("Battery", "", details),
-        section(
-            "Using the processor most",
-            about,
-            Load::measure()?.busiest(6),
-        ),
-    ];
-    Ok(json!({"summary":summary,"figures":figures,"sections":sections}))
+    let busiest = section(
+        "Using the processor most",
+        about,
+        Load::measure()?.busiest(6),
+    );
+    if let Some(sections) = page["sections"].as_array_mut() {
+        sections.push(busiest);
+    }
+    Ok(page)
 }
 /// Minutes until empty or full.
 fn remaining(status: &str, now: Option<f64>, full: Option<f64>, watts: Option<f64>) -> Option<u64> {
@@ -448,7 +463,7 @@ fn timer() -> io::Result<Option<String>> {
         _ => "On".into(),
     }))
 }
-fn awake() -> io::Result<Value> {
+pub fn awake() -> io::Result<Value> {
     let found: Vec<Value> = serde_json::from_str(&run(
         "systemd-inhibit",
         &["--list", "--no-pager", "--json=short"],
@@ -757,7 +772,6 @@ fn network() -> io::Result<Value> {
         .take(8)
         .map(|(n, t)| bar(row(*n, "", both(*t, "/s")), (t[0] + t[1]) as f64 / most))
         .collect();
-    let show = |m: &history::Moment| (vec![m.3, m.4], both([m.3, m.4], "/s"));
     let today = history::today();
     let mut sections = vec![
         section("Connections", "", hardware),
@@ -793,7 +807,7 @@ fn network() -> io::Result<Value> {
             figure("Download", size(figures.down) + "/s", format!("{} today", size(today[0]))),
             figure("Upload", size(figures.up) + "/s", format!("{} today", size(today[1]))),
         ],
-        "charts":[recent("Last 10 minutes", &["Download", "Upload"], show, false)],
+        "charts":[network_chart()],
         "sections":sections}))
 }
 fn copied(mut row: Value) -> Value {

@@ -4,16 +4,15 @@ mod containers;
 mod details;
 mod history;
 mod metrics;
+mod overview;
 mod pages;
 mod ports;
 mod storage;
 mod waybar;
-use metrics::{Sample, delta};
 use std::{
     env,
     io::{self, Write},
     process::{Command, ExitCode, Stdio},
-    thread,
     time::Duration,
 };
 
@@ -21,12 +20,6 @@ use std::{
 fn measuring() -> Duration {
     let quick = env::var_os("CROWSNEST_QUICK").is_some_and(|v| !v.is_empty());
     Duration::from_millis(if quick { 200 } else { 1000 })
-}
-fn sample_once() -> io::Result<String> {
-    let last = Sample::read()?;
-    thread::sleep(measuring());
-    let now = Sample::read()?;
-    Ok(now.summary(&last, &delta(&last.net, &now.net)))
 }
 fn choose(title: &str, rows: &[&str]) -> io::Result<Option<usize>> {
     let mut child = Command::new("fuzzel")
@@ -109,7 +102,7 @@ fn start() -> io::Result<()> {
             Ok(())
         }
         Some("--ports-json") => {
-            println!("{}", ports::list()?);
+            println!("{}", ports::list(None)?);
             Ok(())
         }
         Some("--port-stop") => ports::stop(

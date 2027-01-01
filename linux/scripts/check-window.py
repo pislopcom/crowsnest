@@ -15,7 +15,7 @@ window.present()
 loop = GLib.MainLoop()
 GLib.timeout_add(1800, loop.quit)
 loop.run()
-assert window.cards[0][0].get_label().endswith("%")
+assert window.cards["storage"][0].get_label().endswith("free") and len(window.board_charts) == 2
 # Pages are read ahead, so that none starts empty.
 for _ in range(40):
     if set(window.known) >= set(described) | {"ports", "agents"}:
@@ -24,11 +24,20 @@ for _ in range(40):
     loop.run()
 window.fetch = lambda *args: None
 for index, (key, _) in enumerate(titles):
-    if key in described:
+    if key in described and key != "overview":
         window.select(index)
         assert window.shape and window.title.get_subtitle().startswith("Updated"), key
 window.select(0)
-window.grid.get_child_at(0, 0).emit("clicked")
+window.report = json.dumps(dict(warnings=[dict(title="Battery at 9%", about="", value="", go=dict(do="page", arg="battery", tip=""))],
+    charts=[], cards=[dict(page="battery", value="9%", detail="", share=0.09, tone="error"), dict(page="ports", value="1 open", detail=""),
+                      dict(page="containers", value="", detail="")],
+    sections=[dict(title="Busiest", about="", rows=[dict(title="app", about="", value="1%", share=1, go=dict(do="page", arg="cpu", tip=""))])]))
+window.render()
+assert list(window.cards) == ["battery", "projects", "ports", "containers"] and window.cards["battery"][0].has_css_class("error")
+assert [r.get_title() for r in window.board_rows] == ["Battery at 9%", "app"]
+window.board_rows[1].emit("activated")
+GLib.timeout_add(100, loop.quit)
+loop.run()
 assert window.page == "cpu"
 for index, (key, title) in enumerate(titles):
     window.select(index)
