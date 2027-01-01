@@ -16,7 +16,18 @@ loop = GLib.MainLoop()
 GLib.timeout_add(1800, loop.quit)
 loop.run()
 assert window.cards[0][0].get_label().endswith("%")
+# Pages are read ahead, so that none starts empty.
+for _ in range(40):
+    if set(window.known) >= set(described) | {"ports", "agents"}:
+        break
+    GLib.timeout_add(100, loop.quit)
+    loop.run()
 window.fetch = lambda *args: None
+for index, (key, _) in enumerate(titles):
+    if key in described:
+        window.select(index)
+        assert window.shape and window.title.get_subtitle().startswith("Updated"), key
+window.select(0)
 window.grid.get_child_at(0, 0).emit("clicked")
 assert window.page == "cpu"
 for index, (key, title) in enumerate(titles):

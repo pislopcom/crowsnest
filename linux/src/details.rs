@@ -203,7 +203,7 @@ struct Load {
 impl Load {
     fn measure() -> io::Result<Self> {
         let (last, before) = (Sample::read()?, processes());
-        thread::sleep(Duration::from_secs(1));
+        thread::sleep(crate::measuring());
         let (now, after) = (Sample::read()?, processes());
         let ticks = now.ticks(&last).max(1) as f64;
         let files: HashMap<u32, std::path::PathBuf> = after
@@ -631,7 +631,7 @@ fn network() -> io::Result<Value> {
             )
             .unwrap_or_default()
         });
-        thread::sleep(Duration::from_secs(1));
+        thread::sleep(crate::measuring());
         let get = |t: thread::ScopedJoinHandle<Value>| t.join().unwrap_or_default();
         (
             get(links),

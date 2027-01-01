@@ -324,6 +324,9 @@ class Window(Adw.ApplicationWindow):
         self.figure_labels, self.charts, self.rows = [], [], []
         # The scan that runs, what the last one found, the folders opened in it, and whether to list files.
         self.scanning, self.scan, self.trail, self.by_file, self.scan_note = None, None, [], False, ""
+        # The last contents of each page, and the pages still to be read before anybody opens them.
+        self.known = {}
+        self.ahead = ["cpu", "network", "storage", "ports", "containers", "agents", "awake", "data", "history", "battery", "projects"]
         self.page = None
         self.set_icon_name("com.pislop.crowsnest")
         style = Gtk.CssProvider()
@@ -427,6 +430,7 @@ class Window(Adw.ApplicationWindow):
         body.append(self.browser)
         self.nav.connect("row-selected", self.changed)
         self.select(next((i for i, (key, _) in enumerate(pages) if key == os.getenv("CROWSNEST_PAGE")), 0))
+        GLib.idle_add(self.look_ahead)
         self.timer = GLib.timeout_add_seconds(5, self.tick)
         self.charts_follow = Adw.StyleManager.get_default().connect(
             "notify::dark", lambda *_: [chart.repaint() for chart in self.charts])
@@ -446,8 +450,10 @@ class Window(Adw.ApplicationWindow):
             return
         self.page, title = pages[row.get_index()]
         self.title.set_title(title)
-        self.title.set_subtitle("Loading…")
-        self.report = ""
+        self.report, updated, roots = self.known.get(self.page, ("", "Loading…", None))
+        if self.page == "projects" and roots != tuple(self.roots):
+            self.report, updated = "", "Loading…"
+        self.title.set_subtitle(updated)
         self.search.set_text("")
         self.dashboard.set_visible(self.page == "overview")
         self.bar_page.set_visible(self.page == "bar")
@@ -476,8 +482,17 @@ class Window(Adw.ApplicationWindow):
             self.fetch()
         return True
 
-    def fetch(self):
-        key = self.page
+    def look_ahead(self):
+        """Read the next page that hasn't been opened yet, one at a time."""
+        while self.ahead:
+            key = self.ahead.pop(0)
+            if key not in self.known and key not in self.pending:
+                self.fetch(key)
+                break
+        return False
+
+    def fetch(self, key=None):
+        key = key or self.page
         if key in self.pending:
             return
         self.pending.add(key)
@@ -488,7 +503,9 @@ class Window(Adw.ApplicationWindow):
                 args = (["--page-json", key, *chosen] if key in described else
                         [f"--{key}-json" if key in ("agents", "projects", "containers", "ports") else key])
                 result = subprocess.run([binary, *args], capture_output=True, text=True,
-                                        env=dict(os.environ, CROWSNEST_PROJECTS=":".join(roots)),
+                                        env=dict(os.environ, CROWSNEST_PROJECTS=":".join(roots),
+                                                 # The first time, a rough figure now is better than a good one later.
+                                                 CROWSNEST_QUICK="" if key in self.known else "1"),
                                         errors="replace", timeout=20)
                 message = (result.stderr if result.returncode else result.stdout).strip()
                 ok = result.returncode == 0
@@ -499,13 +516,19 @@ class Window(Adw.ApplicationWindow):
 
     def receive(self, key, message, ok, roots, chosen=("", "")):
         self.pending.discard(key)
+        updated = datetime.datetime.now().strftime("Updated %X")
+        if ok:
+            self.known[key] = (message, updated, roots)
+        else:
+            self.known.pop(key, None)
+        self.look_ahead()
         if key != self.page:
             return
         if key == "projects" and roots != tuple(self.roots) or key in described and chosen != (
                 self.spans.get(key, ""), self.link if key == "data" else ""):
             self.fetch()
             return
-        self.title.set_subtitle(datetime.datetime.now().strftime("Updated %X") if ok else "Unavailable")
+        self.title.set_subtitle(updated if ok else "Unavailable")
         if key == "bar":
             self.preview.set_label(message)
             if self.bar_changed:

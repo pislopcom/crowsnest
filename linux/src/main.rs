@@ -16,9 +16,14 @@ use std::{
     time::Duration,
 };
 
+/// How long to measure. The window asks for a short look when it has nothing to show yet.
+fn measuring() -> Duration {
+    let quick = env::var_os("CROWSNEST_QUICK").is_some_and(|v| !v.is_empty());
+    Duration::from_millis(if quick { 200 } else { 1000 })
+}
 fn sample_once() -> io::Result<String> {
     let last = Sample::read()?;
-    thread::sleep(Duration::from_secs(1));
+    thread::sleep(measuring());
     let now = Sample::read()?;
     Ok(now.summary(&last, &delta(&last.net, &now.net)))
 }

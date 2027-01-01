@@ -5,7 +5,8 @@
 
 Open Crowsnest from the application launcher or click the figures in Waybar. Click an overview card or
 a sidebar item to browse, and type to filter a page's rows. Pages refresh every five seconds, and Projects and
-Storage every 30. Point at a chart to read its values. Closing the window leaves the bar running.
+Storage every 30. Point at a chart to read its values.
+The window reads every page once when it opens, so a page shows at once and then refreshes. Closing the window leaves the bar running.
 Opening Crowsnest again brings its window forward, also from another workspace.
 
 Right-click the figures to see how much of your Claude Code and Codex plans you’ve used and when the limits reset.
