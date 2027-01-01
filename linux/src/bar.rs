@@ -140,7 +140,7 @@ impl Settings {
         Self {
             items,
             labels: pick("labels", ["words", "icons", "none"]),
-            speed: pick("speed", ["full", "compact", "full"]),
+            speed: pick("speed", ["full", "compact", "small"]),
             gap: pixels("gap", 24),
             beside: pixels("beside", 0),
         }
@@ -207,6 +207,23 @@ fn speed(bytes: u64, compact: bool) -> String {
         _ => text + "/s",
     }
 }
+/// At most four characters, such as 0K, 9.9K, 12K or 1.2M, filled up to always be as wide.
+fn small(bytes: u64) -> String {
+    let mut value = bytes as f64 / 1024.;
+    let mut units = ["K", "M", "G", "T"].into_iter();
+    let mut unit = units.next().unwrap_or_default();
+    while value >= 999.5 {
+        let Some(next) = units.next() else { break };
+        (value, unit) = (value / 1024., next);
+    }
+    let text = match value {
+        v if v < 0.05 => format!("0{unit}"),
+        v if v < 9.95 => format!("{v:.1}{unit}"),
+        v => format!("{v:.0}{unit}"),
+    };
+    // A space as wide as a digit.
+    "\u{2007}".repeat(4_usize.saturating_sub(text.len())) + &text
+}
 fn quick(last: &Sample, now: &Sample, settings: &Settings) -> Values {
     let f = now.figures(last, &delta(&last.net, &now.net));
     let compact = settings.speed == "compact";
@@ -215,7 +232,10 @@ fn quick(last: &Sample, now: &Sample, settings: &Settings) -> Values {
         ("memory", format!("{}%", f.memory)),
         (
             "network",
-            format!("↓ {}   ↑ {}", speed(f.down, compact), speed(f.up, compact)),
+            match settings.speed {
+                "small" => format!("↓{} ↑{}", small(f.down), small(f.up)),
+                _ => format!("↓ {}   ↑ {}", speed(f.down, compact), speed(f.up, compact)),
+            },
         ),
         ("battery", now.battery.replace("BAT ", "")),
     ])
@@ -395,6 +415,19 @@ mod tests {
         let only = Settings::parse(r#"{"items":["+network"],"labels":"none","gap":8}"#);
         assert_eq!(only.markup(&network), format!("↓ 1{}↑ 2", space(8192)));
         assert_eq!(spaced(5000, 0), format!("2{}7%", space(102400)));
+        for (bytes, expected) in [
+            (0, "\u{2007}\u{2007}0K"),
+            (600, "0.6K"),
+            (11776, "\u{2007}12K"),
+            (1023 * 1024, "1.0M"),
+            (999 * 1024, "999K"),
+            (10180, "9.9K"),
+            (10190, "\u{2007}10K"),
+            (300 << 20, "300M"),
+            (5 << 30, "5.0G"),
+        ] {
+            assert_eq!(small(bytes), expected);
+        }
         assert_eq!(speed(11776, true), "11.5K");
         assert_eq!(speed(11776, false), "11.5 KiB/s");
         assert_eq!(

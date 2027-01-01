@@ -86,7 +86,7 @@ To remove it, undo the config changes, restart Waybar, reload Sway and run `scri
   With `gtk4-layer-shell` the popup opens under the pointer, beside the bar. Without it, it is an ordinary small window.
 - Menu Bar chooses what Waybar shows and in what order: processor, memory, network, battery, free disk space, the Stay Awake timer,
   working agents, projects with loose ends, running containers and ports in use. Labels can be words, icons or none, and the
-  network speed can be short. The gap between figures and the space beside them are in pixels.
+  network speed can be short, or as small as possible and always equally wide. The gap between figures and the space beside them are in pixels.
   The bar follows within a few seconds. Icons need Font Awesome in the font list of Waybar's stylesheet.
   Only figures that are on are read: Git projects every five minutes, the disk every minute, containers and ports every 30 seconds.
   The figures can go on the left, in the center or on the right of Waybar. That moves `custom/crowsnest` to another list in Waybar's own

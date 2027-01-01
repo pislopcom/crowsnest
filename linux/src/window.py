@@ -633,7 +633,7 @@ class Window(Adw.ApplicationWindow):
         for key, title, about, options in [
                 ("labels", "Labels", "Icons need Font Awesome in Waybar’s font list",
                  [("words", "Words"), ("icons", "Icons"), ("none", "None")]),
-                ("speed", "Network speed", "", [("full", "11.5 KiB/s"), ("compact", "11.5K")])]:
+                ("speed", "Network speed", "", [("full", "11.5 KiB/s"), ("compact", "11.5K"), ("small", "12K, always as wide")])]:
             row = Adw.ComboRow(title=title, subtitle=about, model=Gtk.StringList.new([o[1] for o in options]))
             values = [o[0] for o in options]
             row.set_selected(values.index(self.bar[key]))
