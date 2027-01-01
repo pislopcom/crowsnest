@@ -106,6 +106,21 @@ assert sections() == ["docker", "podman"]
 window.report = json.dumps(dict(rows=rows[1:2], problems=[]))
 window.render()
 assert sections() == []
+window.select(9)
+port = dict(about="", protocols=["TCP"], addresses=["*"], pids=[], url=None)
+window.report = json.dumps(dict(notes=[], addresses=[dict(interface="lan0", address="192.0.2.5")],
+    sections=[dict(key=k, title=k) for k in ("network", "local")],
+    rows=[dict(port, section="network", port=22, name="sshd"), dict(port, section="temporary", port=40000, name="call"), dict(port, section="local", port=3000, name="node", pids=[1], url="http://localhost:3000")]))
+window.render()
+assert window.summary.get_label() == "1 port open to the network, and 1 temporary · 3 in use"
+assert [r.get_title() for r in window.port_rows] == ["sshd", "node"]
+window.search.set_text("3000")
+window.render()
+assert [r.get_title() for r in window.port_rows] == ["node"]
+window.search.set_text("")
+window.report = "ss: not found"
+window.render()
+assert window.summary.get_label() == "Unavailable" and not window.port_rows
 window.select(6)
 window.report = json.dumps([dict(name="Example", folder="/sample", detail="Codex",
                                  status="Working", time=1767225600)])

@@ -4,6 +4,7 @@ mod containers;
 mod history;
 mod metrics;
 mod pages;
+mod ports;
 use metrics::{Sample, delta};
 use std::{
     env,
@@ -99,6 +100,14 @@ fn start() -> io::Result<()> {
             println!("{}", containers::list()?);
             Ok(())
         }
+        Some("--ports-json") => {
+            println!("{}", ports::list()?);
+            Ok(())
+        }
+        Some("--port-stop") => ports::stop(
+            &env::args().nth(2).unwrap_or_default(),
+            &env::args().nth(3).unwrap_or_default(),
+        ),
         Some("--containers-usage") => {
             println!("{}", containers::usage());
             Ok(())

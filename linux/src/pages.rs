@@ -212,7 +212,7 @@ pub fn show(key: &str) -> io::Result<String> {
         "agents" => report(crate::agents::list()?),
         "projects" => report(projects()?),
         "containers" => crate::containers::table()?,
-        "ports" => run("ss", &["-lntup"])?,
+        "ports" => crate::ports::table()?,
         "bar" => crate::bar::preview()?,
         "data" | "history" => history::show(key == "data")?,
         _ => return Err(io::Error::other("Unknown page. Use --help for the list.")),

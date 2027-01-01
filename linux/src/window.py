@@ -290,7 +290,7 @@ class Window(Adw.ApplicationWindow):
         self.actions.set_visible(self.page == "awake")
         self.bar_page.set_visible(self.page == "bar")
         self.search.set_visible(self.page not in ("overview", "bar"))
-        browse = self.page in ("agents", "projects", "containers")
+        browse = self.page in ("agents", "projects", "containers", "ports")
         self.shape = None
         self.running.set_visible(self.page == "containers")
         self.scroll.set_visible(not browse and self.page not in ("overview", "bar"))
@@ -326,7 +326,7 @@ class Window(Adw.ApplicationWindow):
         roots = tuple(self.roots)
         def worker():
             try:
-                arg = f"--{key}-json" if key in ("agents", "projects", "containers") else key
+                arg = f"--{key}-json" if key in ("agents", "projects", "containers", "ports") else key
                 result = subprocess.run([binary, arg], capture_output=True, text=True,
                                         env=dict(os.environ, CROWSNEST_PROJECTS=":".join(roots)),
                                         errors="replace", timeout=20)
@@ -372,7 +372,7 @@ class Window(Adw.ApplicationWindow):
             return
         if key == "containers" and ok:
             self.measure()
-        if key in ("agents", "projects", "containers") and message == self.report:
+        if key in ("agents", "projects", "containers", "ports") and message == self.report:
             return
         self.report = message
         self.render()
@@ -384,6 +384,9 @@ class Window(Adw.ApplicationWindow):
             return
         if self.page == "containers":
             self.show_containers(query)
+            return
+        if self.page == "ports":
+            self.show_ports(query)
             return
         value = "\n".join(line for line in self.report.splitlines() if query in line.casefold())
         buf = self.text.get_buffer()
@@ -813,6 +816,103 @@ class Window(Adw.ApplicationWindow):
         GLib.timeout_add_seconds(3, read)
         window.present()
         return window
+
+    def show_ports(self, query):
+        place = self.browser.get_vadjustment().get_value()
+        while child := self.items.get_first_child():
+            self.items.remove(child)
+        self.port_rows = []
+        if not self.report:
+            self.summary.set_label("Loading…")
+            return
+        try:
+            found = json.loads(self.report)
+        except ValueError:
+            self.summary.set_label("Unavailable")
+            self.items.append(Gtk.Label(label=self.report, wrap=True))
+            return
+        rows, addresses = found["rows"], found["addresses"]
+        opened = len({r["port"] for r in rows if r["section"] == "network"})
+        brief = len({r["port"] for r in rows if r["section"] == "temporary"})
+        self.summary.set_label(f"{opened or 'No'} port{'s' if opened != 1 else ''} open to the network"
+                               f"{f', and {brief} temporary' if brief else ''} · "
+                               f"{len({r['port'] for r in rows})} in use")
+        where = " or ".join(f"{a['address']} ({a['interface']})" for a in addresses)
+        about = {
+            "network": " ".join([f"Other devices can connect to these at {where}." if where
+                                 else "Other devices can connect to these once you are on a network.", *found["notes"]]),
+            "temporary": "Also open to the network. Programs mostly use these for a while, to get answers to what they send.",
+            "blocked": "These programs listen to the network, but the firewall keeps other devices out.",
+            "virtual": "Only containers and virtual machines on this computer can connect.",
+            "local": "Other devices can’t connect to these."}
+        for section in found["sections"]:
+            key = section["key"]
+            shown = [r for r in rows if r["section"] == key and query in " ".join(
+                [str(r["port"]), r["name"], r["about"], *r["protocols"], *r["addresses"]]).casefold()]
+            # That nothing is open is worth saying.
+            if not shown and (key != "network" or opened or query):
+                continue
+            group = Adw.PreferencesGroup(title=section["title"], description=GLib.markup_escape_text(
+                about[key] if shown else "No program accepts connections from other devices."))
+            self.items.append(group)
+            for item in shown:
+                group.add(self.port_row(item, addresses))
+        if query and not self.port_rows:
+            group = Adw.PreferencesGroup()
+            group.add(Adw.ActionRow(title="No matching ports"))
+            self.items.append(group)
+        GLib.idle_add(self.browser.get_vadjustment().set_value, place)
+
+    def port_row(self, item, addresses):
+        center, port = Gtk.Align.CENTER, item["port"]
+        row = Adw.ActionRow(title=item["name"], subtitle=item["about"], use_markup=False, title_lines=1, subtitle_lines=2)
+        row.add_prefix(Gtk.Label(label=str(port), width_chars=6, xalign=0, css_classes=["title-4", "numeric"]))
+        listens = "Listens on " + ", ".join("all addresses" if a in ("*", "0.0.0.0", "::") else a for a in item["addresses"])
+        if "all addresses" in listens:
+            listens = "Listens on all addresses"
+        row.set_tooltip_text(listens + ("\nProcess " + ", ".join(map(str, item["pids"])) if item["pids"] else ""))
+        row.add_suffix(Gtk.Label(label=" + ".join(item["protocols"]), css_classes=["dim-label"]))
+        if item["section"] == "network":
+            # Its own address when it has only one, or else the first of this computer.
+            own = [a for a in item["addresses"] if a in [x["address"] for x in addresses]]
+            if address := next(iter(own or [x["address"] for x in addresses]), None):
+                text = f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
+                copy = Gtk.Button(icon_name="edit-copy-symbolic", tooltip_text=f"Copy {text}", valign=center, css_classes=["flat"])
+                copy.connect("clicked", lambda *_: self.copy(text))
+                row.add_suffix(copy)
+        if item["url"]:
+            button = Gtk.Button(label="Open", tooltip_text=f"Open {item['url']} in the browser", valign=center)
+            button.connect("clicked", lambda *_: self.open_uri(item["url"]))
+            row.add_suffix(button)
+        if item["pids"]:
+            button = Gtk.Button(label="Stop…", tooltip_text="Ask this program to quit", valign=center)
+            button.connect("clicked", lambda *_: self.stop_port(item))
+            row.add_suffix(button)
+        self.port_rows.append(row)
+        return row
+
+    def copy(self, text):
+        self.get_clipboard().set(text)
+        self.toast.add_toast(Adw.Toast(title=f"Copied {text}"))
+
+    def stop_port(self, item):
+        def done(ok, text):
+            self.toast.add_toast(Adw.Toast(title=f"Stopped {item['name']}" if ok else text, use_markup=False))
+            if self.page == "ports":
+                self.fetch()
+
+        def answered(_, answer):
+            if answer == "stop":
+                for pid in item["pids"]:
+                    self.command(["--port-stop", str(item["port"]), str(pid)], done)
+        dialog = Adw.MessageDialog(transient_for=self, heading=f"Stop {item['name']}?",
+                                   body=f"This asks the whole program to quit, not only port {item['port']}. Unsaved work in it can be lost.")
+        dialog.add_response("cancel", "Cancel")
+        dialog.add_response("stop", "Stop")
+        dialog.set_response_appearance("stop", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.connect("response", answered)
+        dialog.present()
+        return dialog
 
     def open_uri(self, uri):
         try:

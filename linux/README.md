@@ -45,8 +45,7 @@ To remove it, undo the config changes, restart Waybar, reload Sway and run `scri
 - Data Use and History show daily bytes per interface, including tunnels, in local calendar days. Only time with the bar running counts.
   One writer saves up to 730 days in `$XDG_STATE_HOME/pislop-crowsnest/traffic.json` (default under `~/.local/state`).
   The last minute can be lost when the bar closes.
-- Network shows addresses and link counters. Ports lists listening sockets and the owners visible to your account.
-  Processor & Memory ranks processes by lifetime CPU percentage and resident memory. Storage lists mounted filesystems.
+- Network shows addresses and link counters. Processor & Memory ranks processes by lifetime CPU percentage and resident memory. Storage lists mounted filesystems.
   Battery includes watts and health when the driver supplies them.
 - Stay Awake lists inhibitors and can request 30 minutes or two hours through the systemd user manager.
   A new timer replaces the current one. Closing the menu leaves the timer running.
@@ -80,6 +79,12 @@ To remove it, undo the config changes, restart Waybar, reload Sway and run `scri
   network speed can be short. The bar follows within a few seconds. Icons need Font Awesome in the font list of Waybar's stylesheet.
   Only figures that are on are read: Git projects every five minutes, the disk every minute, containers and ports every 30 seconds.
   The choice is saved in `$XDG_CONFIG_HOME/pislop-crowsnest/bar.json`. `pislop-crowsnest bar` prints what the bar would show.
+- Ports shows which program, service or container listens on which port, and who can reach it: other devices on the network,
+  only containers and virtual machines, or only this computer. Ports that firewalld blocks are listed apart.
+  It reads firewalld's zones without a password, but not rich rules or policies: then it says that the firewall may limit a port.
+  Other firewalls only show their rules to root, so the page says that one may still block a port. It never tests from outside.
+  Docker lets the network in to its containers past those zones, so their ports count as open. Without Docker's userland proxy they aren't listed.
+  Copy a port's address for another device, open it in the browser, or ask a program of your own account to quit.
 - Containers shows Docker's containers in the selected context and your own account's Podman containers, with processor and memory use.
   When both are in use, each has a section of its own. Click its heading to collapse it.
   Containers of the same Compose project, pod or k3d cluster are grouped. Podman containers of root or other accounts aren't shown.
