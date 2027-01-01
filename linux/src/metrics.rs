@@ -1,4 +1,9 @@
-use std::{collections::BTreeMap, fs, io, path::Path, time::Instant};
+use std::{
+    collections::BTreeMap,
+    fs, io,
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 pub type Traffic = BTreeMap<String, [u64; 2]>;
 pub struct Sample {
@@ -22,17 +27,14 @@ fn cpu(text: &str) -> Option<[u64; 2]> {
         .ok()?;
     Some([v.iter().sum(), v.get(3)? + v.get(4).unwrap_or(&0)])
 }
+/// A figure in kB from a file such as /proc/meminfo.
+pub fn kb(text: &str, key: &str) -> Option<u64> {
+    let line = text.lines().find(|line| line.starts_with(key))?;
+    line.split_whitespace().nth(1)?.parse().ok()
+}
 fn memory(text: &str) -> Option<u64> {
-    let kb = |key: &str| {
-        text.lines()
-            .find(|line| line.starts_with(key))?
-            .split_whitespace()
-            .nth(1)?
-            .parse::<u64>()
-            .ok()
-    };
-    let total = kb("MemTotal:")?;
-    (total.saturating_sub(kb("MemAvailable:")?) * 100).checked_div(total)
+    let total = kb(text, "MemTotal:")?;
+    (total.saturating_sub(kb(text, "MemAvailable:")?) * 100).checked_div(total)
 }
 fn network(text: &str) -> Traffic {
     text.lines()
@@ -61,56 +63,40 @@ pub fn delta(old: &Traffic, new: &Traffic) -> Traffic {
         })
         .collect()
 }
-pub fn battery(detailed: bool) -> String {
-    let mut rows = vec![];
-    for entry in fs::read_dir("/sys/class/power_supply")
+/// The batteries of this computer itself, not those of a mouse or headphones.
+pub fn batteries() -> Vec<PathBuf> {
+    let read = |path: &Path, key: &str| {
+        let text = fs::read_to_string(path.join(key)).unwrap_or_default();
+        text.trim().to_owned()
+    };
+    let mut found: Vec<PathBuf> = fs::read_dir("/sys/class/power_supply")
         .into_iter()
         .flatten()
         .flatten()
-    {
-        let path = entry.path();
-        let read = |key: &str| {
-            fs::read_to_string(path.join(key))
-                .unwrap_or_default()
-                .trim()
-                .to_owned()
-        };
-        if read("type") != "Battery" || read("scope") == "Device" || read("present") == "0" {
-            continue;
-        }
-        let number = |key: &str| read(key).parse::<f64>().ok();
-        let Some(level) = number("capacity") else {
-            continue;
-        };
-        if !detailed {
-            rows.push(format!("BAT {level}%"));
-            continue;
-        }
-        let mut row = format!(
-            "{}   {level}%   {}",
-            entry.file_name().to_string_lossy(),
-            read("status")
-        );
-        let power = number("power_now")
-            .or_else(|| Some(number("current_now")? * number("voltage_now")? / 1e6));
-        if let Some(w) = power {
-            row += &format!("   {:.1} W", w.abs() / 1e6)
-        }
-        for unit in ["energy", "charge"] {
-            if let (Some(full), Some(design)) = (
-                number(&format!("{unit}_full")),
-                number(&format!("{unit}_full_design")),
-            ) && design > 0.
-            {
-                row += &format!("   {:.0}% health", 100. * full / design);
-                break;
-            }
-        }
-        rows.push(row)
-    }
-    rows.join(if detailed { "\n" } else { "  " })
+        .map(|entry| entry.path())
+        .filter(|p| {
+            read(p, "type") == "Battery"
+                && read(p, "scope") != "Device"
+                && read(p, "present") != "0"
+                && !read(p, "capacity").is_empty()
+        })
+        .collect();
+    found.sort();
+    found
+}
+fn battery() -> String {
+    let level = |p: &PathBuf| fs::read_to_string(p.join("capacity")).ok();
+    let rows = batteries()
+        .iter()
+        .filter_map(level)
+        .map(|l| format!("BAT {}%", l.trim()))
+        .collect::<Vec<_>>();
+    rows.join("  ")
 }
 pub fn size(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
     let mut value = bytes as f64;
     for unit in ["B", "KiB", "MiB", "GiB", "TiB"] {
         if value < 1024. || unit == "TiB" {
@@ -134,8 +120,12 @@ impl Sample {
             memory: memory(&fs::read_to_string("/proc/meminfo")?)
                 .ok_or(io::ErrorKind::InvalidData)?,
             net: network(&fs::read_to_string("/proc/net/dev")?),
-            battery: battery(false),
+            battery: battery(),
         })
+    }
+    /// Clock ticks of all cores together since then.
+    pub fn ticks(&self, last: &Self) -> u64 {
+        self.cpu[0].saturating_sub(last.cpu[0])
     }
     pub fn figures(&self, last: &Self, traffic: &Traffic) -> Figures {
         let ticks = self.cpu[0].saturating_sub(last.cpu[0]);

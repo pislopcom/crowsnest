@@ -295,7 +295,10 @@ pub fn run() -> io::Result<()> {
         }
         let now = Sample::read()?;
         if let Some(writer) = &mut recorder
-            && let Err(e) = writer.record(&delta(&last.net, &now.net))
+            && let Err(e) = {
+                let traffic = delta(&last.net, &now.net);
+                writer.record(&traffic, &now.figures(&last, &traffic))
+            }
         {
             eprintln!("History write failed: {e}")
         }

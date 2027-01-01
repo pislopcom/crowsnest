@@ -319,7 +319,7 @@ fn ask(part: &str, method: &str, name: Option<&str>) -> Option<Value> {
 }
 
 /// The systemd unit at the end of a control group.
-fn unit(cgroup: &str) -> Option<&str> {
+pub fn unit(cgroup: &str) -> Option<&str> {
     cgroup.rsplit('/').find_map(|part| {
         [".service", ".socket", ".scope"]
             .iter()

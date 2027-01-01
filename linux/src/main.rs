@@ -1,10 +1,12 @@
 mod agents;
 mod bar;
 mod containers;
+mod details;
 mod history;
 mod metrics;
 mod pages;
 mod ports;
+mod storage;
 use metrics::{Sample, delta};
 use std::{
     env,
@@ -67,8 +69,8 @@ fn menu() -> io::Result<()> {
             match choose(title, &rows)? {
                 Some(1) => continue,
                 Some(j @ 2..=4) if key == "awake" => {
-                    let result = pages::keep([Some(30), Some(120), None][j - 2])
-                        .unwrap_or_else(|e| e.to_string());
+                    let result =
+                        pages::keep(["30", "120", "stop"][j - 2]).unwrap_or_else(|e| e.to_string());
                     choose(title, &[&result])?;
                 }
                 _ => break,
@@ -138,9 +140,20 @@ fn start() -> io::Result<()> {
                 .arg(env::current_exe()?)
                 .exec())
         }
-        Some("--awake-30") => pages::keep(Some(30)).map(|_| ()),
-        Some("--awake-120") => pages::keep(Some(120)).map(|_| ()),
-        Some("--awake-stop") => pages::keep(None).map(|_| ()),
+        Some(action) if action.starts_with("--awake-") => {
+            pages::keep(&action["--awake-".len()..]).map(|_| ())
+        }
+        Some("--wait-for-agents") => {
+            details::wait_for_agents();
+            Ok(())
+        }
+        Some("--scan") => storage::scan(&env::args().nth(2).unwrap_or_default()),
+        Some("--page-json") => {
+            let arg = |i| env::args().nth(i).unwrap_or_default();
+            let page = details::page(&arg(2), &arg(3), &arg(4));
+            println!("{}", page.ok_or(io::ErrorKind::InvalidInput)??);
+            Ok(())
+        }
         Some("--help" | "-h") => {
             println!(
                 "pislop-crowsnest [--window | --usage | --waybar | --menu | {}]",

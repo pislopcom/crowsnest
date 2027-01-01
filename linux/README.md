@@ -4,9 +4,8 @@
 # Crowsnest for Linux
 
 Open Crowsnest from the application launcher or click the figures in Waybar. Click an overview card or
-a sidebar item to browse. Detail pages support scrolling, text selection and filtering. The overview,
-network, processor, battery, agents, ports and sleep inhibitors refresh every five seconds. Use the
-refresh button on any page for a new snapshot. Closing the window leaves the bar running.
+a sidebar item to browse, and type to filter a page's rows. Pages refresh every five seconds, and Projects and
+Storage every 30. Point at a chart to read its values. Closing the window leaves the bar running.
 Opening Crowsnest again brings its window forward, also from another workspace.
 
 Right-click the figures to see how much of your Claude Code and Codex plans you’ve used and when the limits reset.
@@ -14,7 +13,7 @@ Click beside the popup, press Esc or right-click again to close it.
 
 ## Install
 
-Use Rust with edition 2024 and file locking support (1.89 or newer), Python 3 with PyGObject, GTK 4 and libadwaita 1.4 or newer, Sway, Waybar, procps, coreutils and iproute2.
+Use Rust with edition 2024 and file locking support (1.89 or newer), Python 3 with PyGObject and pycairo, GTK 4 and libadwaita 1.4 or newer, Sway, Waybar, procps, coreutils and iproute2.
 Git, Docker or Podman, and systemd are needed only for their respective pages.
 
 1. From this folder run `scripts/build.sh`. With `--no-install` it stops after the release build, tests and headless Sway config check.
@@ -42,13 +41,23 @@ To remove it, undo the config changes, restart Waybar, reload Sway and run `scri
 
 - The bar updates every five seconds. Network speed uses interfaces with a device in sysfs when available.
   Otherwise it sums all interfaces except loopback, which can count tunnel traffic twice.
-- Data Use and History show daily bytes per interface, including tunnels, in local calendar days. Only time with the bar running counts.
-  One writer saves up to 730 days in `$XDG_STATE_HOME/pislop-crowsnest/traffic.json` (default under `~/.local/state`).
-  The last minute can be lost when the bar closes.
-- Network shows addresses and link counters. Processor & Memory ranks processes by lifetime CPU percentage and resident memory. Storage lists mounted filesystems.
-  Battery includes watts and health when the driver supplies them.
-- Stay Awake lists inhibitors and can request 30 minutes or two hours through the systemd user manager.
-  A new timer replaces the current one. Closing the menu leaves the timer running.
+- Network shows the speed of each connection and tunnel, which one leads to the internet, your addresses, and the busiest apps.
+  Apps are measured over a second and only by their TCP connections, as Linux doesn't count UDP per app.
+  Your public address comes from Mullvad when that is connected. Otherwise "Look up" asks api.ipify.org, only when you click it.
+- Processor & Memory measures every program over a second, as a share of the whole computer. Helper processes count under the program
+  that started them. Memory is what a program has for itself, without shared memory or what was moved to swap.
+- The charts of the last 10 minutes come from the bar, which keeps them in `$XDG_RUNTIME_DIR` until you log out.
+- Storage lists the disks in this computer. A scan of your home folder, the whole disk or another folder shows which folders and files
+  use the most. It stays on one disk, counts a file with several names once, and changes nothing. Sizes are before Btrfs compression,
+  and copies that share their contents count in full.
+- Battery shows watts, time left, health and charge cycles when the driver supplies them.
+- Data Use shows traffic per interface for a day, a week, 30 days or a year. Overall adds up network hardware only, as tunnel traffic
+  crosses that too. History shows free space, data use and battery health per day. Only time with the bar running counts.
+  One writer saves up to 730 local calendar days in `traffic.json` and `days.json` in `$XDG_STATE_HOME/pislop-crowsnest`
+  (default under `~/.local/state`). The last minute can be lost when the bar closes.
+- Stay Awake shows which programs hold back sleep. It can keep the computer awake for 30 minutes to 4 hours, until you turn it off, or while
+  agents work: that ends 30 seconds after the last one is done. It runs through the systemd user manager.
+  A new timer replaces the current one. Closing the window leaves the timer running.
   swayidle follows the timer only when its command has a `before-sleep`, `after-resume`, `lock`, `unlock` or `idlehint` entry.
   With only `timeout` entries it still locks the screen or turns it off.
 - Projects checks the folders you add and their immediate subfolders every 30 seconds while visible.
@@ -92,7 +101,7 @@ To remove it, undo the config changes, restart Waybar, reload Sway and run `scri
   A port opens in the browser. Its tooltip says when other devices may reach it. Crowsnest never deletes a container, but Docker
   and Podman delete one started with `--rm` when it stops, so Crowsnest asks first.
 
-This first port lacks the [Mac app's](../README.md) alerts, automatic and lid-closed sleep controls,
-storage scans, per-app traffic and disk and battery history. It has no separate settings window.
+This port lacks the [Mac app's](../README.md) alerts, lid-closed sleep control, staying awake by itself whenever an agent works,
+and the log of data use per hour and app. It has no separate settings window.
 
 <p align="center"><a href="https://github.com/pislopcom"><img src="../docs/pislop-banner.gif" width="468" height="60" alt="Welcome to PiSlop: free Mac apps, 100% open source, 100% slop"></a></p>

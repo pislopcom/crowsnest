@@ -1,5 +1,6 @@
 """Desktop front end. All page commands run off the GTK thread."""
 import datetime
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -9,11 +10,13 @@ import subprocess
 import sys
 import threading
 import urllib.parse
+import urllib.request
 
 import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Adw, GLib, Gtk, Gio, Pango
+gi.require_version("PangoCairo", "1.0")
+from gi.repository import Adw, GLib, Gtk, Gio, Pango, PangoCairo
 
 binary, pages = sys.argv[1], json.loads(sys.argv[2])
 icons = ["view-grid", "network-wired", "utilities-system-monitor", "drive-harddisk",
@@ -22,9 +25,12 @@ icons = ["view-grid", "network-wired", "utilities-system-monitor", "drive-harddi
          "preferences-desktop"]
 vertical = Gtk.Orientation.VERTICAL
 engines = {"docker": "Docker", "podman": "Podman"}
+# The pages that Crowsnest describes as figures, charts and rows.
+described = ("network", "cpu", "storage", "battery", "awake", "data", "history")
 # Each container engine has a stripe in its own colour.
 css = """.engine { border-left: 4px solid; padding-left: 16px; }
 .engine > button { padding: 4px 8px; margin-left: -8px; }
+.figure { padding: 14px; }
 .engine.docker { border-color: #2496ed; } .engine.podman { border-color: #a347ba; }"""
 
 
@@ -34,6 +40,163 @@ def inset(widget, n):
     widget.set_margin_top(n)
     widget.set_margin_bottom(n)
     return widget
+
+
+class Chart(Gtk.Box):
+    """Lines over time or stacked bars, with the values under the pointer above it."""
+    colors = {False: ((0.145, 0.490, 0.878), (0.957, 0.447, 0.188)), True: ((0.200, 0.549, 0.929), (0.906, 0.400, 0.141))}
+    left, bottom, above = 78, 22, 8
+
+    def __init__(self):
+        super().__init__(orientation=vertical, spacing=8, css_classes=["card"])
+        box = inset(Gtk.Box(orientation=vertical, spacing=8), 14)
+        box.set_hexpand(True)
+        self.append(box)
+        top = Gtk.Box(spacing=12)
+        box.append(top)
+        self.name = Gtk.Label(xalign=0, css_classes=["heading"])
+        self.value = Gtk.Label(xalign=0, css_classes=["numeric"])
+        self.detail = Gtk.Label(xalign=0, css_classes=["dim-label"], ellipsize=Pango.EllipsizeMode.END)
+        self.under = Gtk.Label(xalign=1, hexpand=True, css_classes=["numeric"])
+        for label in (self.name, self.value, self.detail, self.under):
+            top.append(label)
+        self.area = Gtk.DrawingArea(content_height=150, hexpand=True, accessible_role=Gtk.AccessibleRole.IMG)
+        self.area.set_draw_func(self.draw)
+        box.append(self.area)
+        self.legend = Gtk.Box(spacing=16)
+        box.append(self.legend)
+        self.empty = Gtk.Label(wrap=True, xalign=0, css_classes=["dim-label"])
+        box.append(self.empty)
+        self.chart, self.at, self.names = None, None, None
+        motion = Gtk.EventControllerMotion()
+        motion.connect("motion", lambda _, x, y: self.point(x))
+        motion.connect("leave", lambda *_: self.point(None))
+        self.area.add_controller(motion)
+
+    def repaint(self):
+        self.area.queue_draw()
+        for dot in self.dots:
+            dot.queue_draw()
+
+    def show(self, chart):
+        self.chart = chart
+        self.name.set_label(chart["title"])
+        self.value.set_label(chart["value"])
+        self.detail.set_label(chart["detail"])
+        if chart["series"] != self.names:
+            self.names, self.dots = chart["series"], []
+            while child := self.legend.get_first_child():
+                self.legend.remove(child)
+            for i, name in enumerate(self.names):
+                key = Gtk.Box(spacing=6)
+                dot = Gtk.DrawingArea(content_width=10, content_height=10, valign=Gtk.Align.CENTER)
+                dot.set_draw_func(self.draw_dot, i)
+                self.dots.append(dot)
+                key.append(dot)
+                key.append(Gtk.Label(label=name, css_classes=["caption"]))
+                self.legend.append(key)
+        points = chart["points"]
+        self.area.set_visible(bool(points))
+        self.legend.set_visible(bool(points) and len(self.names) > 1)
+        self.empty.set_visible(not points)
+        self.empty.set_label(chart.get("empty", "Nothing recorded yet"))
+        last = points[-1]["text"] if points else "nothing recorded"
+        self.area.update_property([Gtk.AccessibleProperty.LABEL], [f"{chart['title']}, latest: {last}"])
+        self.point(self.at)
+        self.area.queue_draw()
+
+    def place(self, x):
+        return self.left + x * (self.area.get_width() - self.left - 6)
+
+    def nearest(self):
+        if self.at is None or not self.chart or not self.chart["points"]:
+            return None
+        found = min(self.chart["points"], key=lambda p: abs(self.place(p["x"]) - self.at))
+        return found if abs(self.place(found["x"]) - self.at) < 40 else None
+
+    def point(self, x):
+        self.at = x
+        found = self.nearest()
+        self.under.set_label(f"{found['label']}:  {found['text']}" if found else "")
+        self.area.queue_draw()
+
+    def draw_dot(self, _, cr, width, height, i):
+        cr.set_source_rgb(*self.colors[Adw.StyleManager.get_default().get_dark()][i])
+        cr.arc(width / 2, height / 2, 4, 0, 6.2832)
+        cr.fill()
+
+    def draw(self, area, cr, width, height):
+        chart = self.chart
+        if not chart or not chart["points"]:
+            return
+        ink = area.get_color()
+        colors = self.colors[Adw.StyleManager.get_default().get_dark()]
+        base, low, high = height - self.bottom, chart["bottom"], chart["top"]
+        level = lambda v: base - (v - low) / ((high - low) or 1) * (base - self.above)
+
+        def write(text, x, y, align):
+            layout = area.create_pango_layout(text)
+            layout.set_font_description(Pango.FontDescription("Sans 8"))
+            w, h = layout.get_pixel_size()
+            cr.set_source_rgba(ink.red, ink.green, ink.blue, 0.65)
+            cr.move_to(x - w * align, y - h / 2)
+            PangoCairo.show_layout(cr, layout)
+        cr.set_line_width(1)
+        for value, text in chart["ticks"]:
+            y = round(level(value)) + 0.5
+            cr.set_source_rgba(ink.red, ink.green, ink.blue, 0.12)
+            cr.move_to(self.left, y)
+            cr.line_to(width, y)
+            cr.stroke()
+            write(text, self.left - 8, y, 1)
+        write(chart["start"], self.left, height - 8, 0)
+        write(chart["end"], width, height - 8, 1)
+        under = self.nearest()
+        if under:
+            cr.set_source_rgba(ink.red, ink.green, ink.blue, 0.35)
+            x = round(self.place(under["x"])) + 0.5
+            cr.move_to(x, self.above)
+            cr.line_to(x, base)
+            cr.stroke()
+        points = chart["points"]
+        if chart["kind"] == "bars":
+            thick = max(2, min(24, (width - self.left - 6) / len(points) - 2))
+            for p in points:
+                x, y = self.place(p["x"]) - thick / 2, base
+                filled = [i for i, v in enumerate(p["values"]) if v > 0]
+                for i in filled:
+                    size = base - level(p["values"][i])
+                    # Anything above nothing shows, with a gap between the two parts.
+                    size = max(size - (2 if i != filled[0] else 0), 1)
+                    y -= size + (2 if i != filled[0] else 0)
+                    cr.set_source_rgb(*colors[i])
+                    r = min(4, size, thick / 2) if i == filled[-1] else 0
+                    cr.new_path()
+                    cr.move_to(x, y + size)
+                    cr.line_to(x, y + r)
+                    if r:
+                        cr.arc(x + r, y + r, r, 3.1416, 4.7124)
+                        cr.arc(x + thick - r, y + r, r, 4.7124, 6.2832)
+                    else:
+                        cr.line_to(x + thick, y)
+                    cr.line_to(x + thick, y + size)
+                    cr.close_path()
+                    cr.fill()
+            return
+        cr.set_line_width(2)
+        cr.set_line_join(1)
+        cr.set_line_cap(1)
+        for i in reversed(range(len(chart["series"]))):
+            cr.set_source_rgb(*colors[i])
+            last = None
+            for p in points:
+                go = cr.line_to if last is not None and p["x"] - last <= chart["gap"] else cr.move_to
+                go(self.place(p["x"]), level(p["values"][i]))
+                last = p["x"]
+            cr.stroke()
+            end = under or points[-1]
+            cr.arc(self.place(end["x"]), level(end["values"][i]), 4, 0, 6.2832)
+            cr.fill()
 
 
 def live_terminal(item):
@@ -157,6 +320,10 @@ class Window(Adw.ApplicationWindow):
         self.window_links = {}
         self.busy, self.usage, self.shape, self.container_rows = {}, {}, None, {}
         self.next_measure = 0
+        self.spans, self.link, self.public = {}, "", ""
+        self.figure_labels, self.charts, self.rows = [], [], []
+        # The scan that runs, what the last one found, the folders opened in it, and whether to list files.
+        self.scanning, self.scan, self.trail, self.by_file, self.scan_note = None, None, [], False, ""
         self.page = None
         self.set_icon_name("com.pislop.crowsnest")
         style = Gtk.CssProvider()
@@ -211,12 +378,6 @@ class Window(Adw.ApplicationWindow):
             button.set_cursor_from_name("pointer")
             button.connect("clicked", lambda _, n=target: self.select(n))
             self.grid.attach(button, i % 2, i // 2, 1, 1)
-        self.actions = Gtk.Box(spacing=8)
-        for label, arg in [("Keep awake for 30 min", "30"), ("2 hours", "120"), ("Stop timer", "stop")]:
-            button = Gtk.Button(label=label)
-            button.connect("clicked", lambda _, a=arg: self.fetch("--awake-" + a))
-            self.actions.append(button)
-        body.append(self.actions)
         self.choices = Gtk.Box(orientation=vertical, spacing=18)
         self.bar_page = Gtk.ScrolledWindow(child=self.choices, vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         self.preview = Gtk.Label(wrap=True, css_classes=["title-3"])
@@ -229,10 +390,6 @@ class Window(Adw.ApplicationWindow):
         self.search = Gtk.SearchEntry(placeholder_text="Filter rows")
         self.search.connect("search-changed", lambda *_: self.render())
         body.append(self.search)
-        self.text = Gtk.TextView(editable=False, monospace=True, left_margin=16, top_margin=16,
-                                 bottom_margin=16, right_margin=16, pixels_below_lines=5)
-        self.scroll = Gtk.ScrolledWindow(child=self.text, vexpand=True, css_classes=["card"])
-        body.append(self.scroll)
         self.config = Path(GLib.get_user_config_dir()) / "pislop-crowsnest" / "projects.json"
         self.roots = [p for p in os.environ.get("CROWSNEST_PROJECTS", "").split(":") if p.startswith("/")]
         try:
@@ -252,6 +409,8 @@ class Window(Adw.ApplicationWindow):
         self.tools = tools
         self.summary = Gtk.Label(xalign=0, hexpand=True, wrap=True, css_classes=["heading"])
         tools.append(self.summary)
+        self.span_bar = Gtk.Box(css_classes=["linked"])
+        tools.append(self.span_bar)
         self.only = Gtk.ToggleButton(label="Needs attention")
         self.only.connect("toggled", lambda *_: self.render())
         tools.append(self.only)
@@ -269,10 +428,14 @@ class Window(Adw.ApplicationWindow):
         self.nav.connect("row-selected", self.changed)
         self.select(next((i for i, (key, _) in enumerate(pages) if key == os.getenv("CROWSNEST_PAGE")), 0))
         self.timer = GLib.timeout_add_seconds(5, self.tick)
+        self.charts_follow = Adw.StyleManager.get_default().connect(
+            "notify::dark", lambda *_: [chart.repaint() for chart in self.charts])
         self.connect("close-request", self.close_timer)
 
     def close_timer(self, *_):
+        self.cancel_scan()
         GLib.source_remove(self.timer)
+        Adw.StyleManager.get_default().disconnect(self.charts_follow)
         return False
 
     def select(self, index):
@@ -287,13 +450,12 @@ class Window(Adw.ApplicationWindow):
         self.report = ""
         self.search.set_text("")
         self.dashboard.set_visible(self.page == "overview")
-        self.actions.set_visible(self.page == "awake")
         self.bar_page.set_visible(self.page == "bar")
-        self.search.set_visible(self.page not in ("overview", "bar"))
-        browse = self.page in ("agents", "projects", "containers", "ports")
+        self.search.set_visible(self.page not in ("overview", "history", "bar"))
+        browse = self.page not in ("overview", "bar")
         self.shape = None
         self.running.set_visible(self.page == "containers")
-        self.scroll.set_visible(not browse and self.page not in ("overview", "bar"))
+        self.span_bar.set_visible(False)
         self.tools.set_visible(browse)
         self.browser.set_visible(browse)
         self.browser.get_vadjustment().set_value(0)
@@ -302,52 +464,45 @@ class Window(Adw.ApplicationWindow):
         if self.page == "bar":
             self.load_bar()
         self.render()
-        self.scroll.get_vadjustment().set_value(0)
         self.next_scan = GLib.get_monotonic_time() + 30000000
         self.next_measure = 0
         self.fetch()
 
     def tick(self):
-        if self.page in ("overview", "network", "cpu", "battery", "agents", "containers", "ports", "awake", "bar"):
+        if self.page not in ("projects", "storage"):
             self.fetch()
-        if self.page == "projects" and GLib.get_monotonic_time() >= self.next_scan:
+        elif GLib.get_monotonic_time() >= self.next_scan:
             self.next_scan = GLib.get_monotonic_time() + 30000000
             self.fetch()
         return True
 
-    def fetch(self, action=None):
-        key = action or self.page
+    def fetch(self):
+        key = self.page
         if key in self.pending:
             return
         self.pending.add(key)
-        if action:
-            self.actions.set_sensitive(False)
-
         roots = tuple(self.roots)
+        chosen = (self.spans.get(key, ""), self.link if key == "data" else "")
         def worker():
             try:
-                arg = f"--{key}-json" if key in ("agents", "projects", "containers", "ports") else key
-                result = subprocess.run([binary, arg], capture_output=True, text=True,
+                args = (["--page-json", key, *chosen] if key in described else
+                        [f"--{key}-json" if key in ("agents", "projects", "containers", "ports") else key])
+                result = subprocess.run([binary, *args], capture_output=True, text=True,
                                         env=dict(os.environ, CROWSNEST_PROJECTS=":".join(roots)),
                                         errors="replace", timeout=20)
                 message = (result.stderr if result.returncode else result.stdout).strip()
                 ok = result.returncode == 0
             except (OSError, subprocess.TimeoutExpired) as error:
                 message, ok = str(error), False
-            GLib.idle_add(self.receive, key, message, ok, roots)
+            GLib.idle_add(self.receive, key, message, ok, roots, chosen)
         threading.Thread(target=worker, daemon=True).start()
 
-    def receive(self, key, message, ok, roots):
+    def receive(self, key, message, ok, roots, chosen=("", "")):
         self.pending.discard(key)
-        if key.startswith("--awake-"):
-            self.actions.set_sensitive(True)
-            self.toast.add_toast(Adw.Toast(title="Timer updated" if ok else message))
-            if self.page == "awake":
-                self.fetch()
-            return
         if key != self.page:
             return
-        if key == "projects" and roots != tuple(self.roots):
+        if key == "projects" and roots != tuple(self.roots) or key in described and chosen != (
+                self.spans.get(key, ""), self.link if key == "data" else ""):
             self.fetch()
             return
         self.title.set_subtitle(datetime.datetime.now().strftime("Updated %X") if ok else "Unavailable")
@@ -372,7 +527,7 @@ class Window(Adw.ApplicationWindow):
             return
         if key == "containers" and ok:
             self.measure()
-        if key in ("agents", "projects", "containers", "ports") and message == self.report:
+        if message == self.report:
             return
         self.report = message
         self.render()
@@ -388,14 +543,8 @@ class Window(Adw.ApplicationWindow):
         if self.page == "ports":
             self.show_ports(query)
             return
-        value = "\n".join(line for line in self.report.splitlines() if query in line.casefold())
-        buf = self.text.get_buffer()
-        if buf.get_text(*buf.get_bounds(), False) != value:
-            adj = self.scroll.get_vadjustment()
-            position = adj.get_value()
-            buf.set_text(value)
-            GLib.idle_add(adj.set_value, position)
-
+        if self.page in described:
+            self.show_described(query)
 
     def pick(self, *_):
         dialog = Gtk.FileDialog(title="Choose a trusted Git project or parent folder")
@@ -816,6 +965,311 @@ class Window(Adw.ApplicationWindow):
         GLib.timeout_add_seconds(3, read)
         window.present()
         return window
+
+    def show_described(self, query):
+        """Draw the page that Crowsnest described. Widgets stay as long as the page keeps its shape."""
+        if not self.report:
+            self.summary.set_label("Loading…")
+            self.clear()
+            return
+        try:
+            page = json.loads(self.report)
+        except ValueError:
+            self.summary.set_label("Unavailable")
+            self.clear()
+            self.items.append(Gtk.Label(label=self.report, wrap=True))
+            return
+        if self.page == "storage":
+            self.add_scan(page)
+        spans = page.get("spans", [])
+        figures, charts, buttons = page.get("figures", []), page.get("charts", []), page.get("buttons", [])
+        sections = []
+        for section in page.get("sections", []):
+            rows = [r for r in section["rows"] if query in " ".join([section["title"], r["title"], r["about"], r["value"]]).casefold()]
+            if rows or not query:
+                sections.append({**section, "rows": rows})
+        if query and not sections:
+            sections = [dict(title="", about="No matching rows", rows=[])]
+        shape = [self.page, spans, [f["label"] for f in figures], [c["title"] for c in charts], buttons, page.get("note"), [
+            [s["title"], s["about"], s.get("buttons"), [["share" in r, "go" in r, len(r.get("buttons", []))] for r in s["rows"]]]
+            for s in sections]]
+        if shape != self.shape:
+            place = self.browser.get_vadjustment().get_value()
+            self.clear()
+            self.shape = shape
+            self.build_described(page, spans, figures, charts, buttons, sections)
+            GLib.idle_add(self.browser.get_vadjustment().set_value, place)
+        self.summary.set_label(page["summary"])
+        for (value, detail), figure in zip(self.figure_labels, figures):
+            value.set_label(figure["value"])
+            detail.set_label(figure["detail"])
+        for widget, chart in zip(self.charts, charts):
+            widget.show(chart)
+        for row, item in zip(self.rows, (r for s in sections for r in s["rows"])):
+            self.fill_row(row, item)
+
+    def clear(self):
+        while child := self.items.get_first_child():
+            self.items.remove(child)
+        self.shape, self.figure_labels, self.charts, self.rows = None, [], [], []
+
+    def build_described(self, page, spans, figures, charts, buttons, sections):
+        while child := self.span_bar.get_first_child():
+            self.span_bar.remove(child)
+        self.span_bar.set_visible(bool(spans))
+        first = None
+        for span in spans:
+            button = Gtk.ToggleButton(label=span["title"], active=span["on"], group=first)
+            first = first or button
+            button.connect("toggled", lambda b, key=span["key"]: b.get_active() and self.act("span", key))
+            self.span_bar.append(button)
+        if figures:
+            grid = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, column_spacing=12, row_spacing=12,
+                               min_children_per_line=min(4, len(figures)), max_children_per_line=len(figures))
+            for figure in figures:
+                box = Gtk.Box(orientation=vertical, spacing=4, css_classes=["card", "figure"])
+                value = Gtk.Label(xalign=0, css_classes=["title-2", "numeric"], ellipsize=Pango.EllipsizeMode.END)
+                detail = Gtk.Label(xalign=0, css_classes=["dim-label", "caption"], ellipsize=Pango.EllipsizeMode.END)
+                for label in (Gtk.Label(label=figure["label"], xalign=0), value, detail):
+                    box.append(label)
+                grid.append(Gtk.FlowBoxChild(child=box, focusable=False))
+                self.figure_labels.append((value, detail))
+            self.items.append(grid)
+        if buttons:
+            self.items.append(self.button_box(buttons))
+        for _ in charts:
+            self.charts.append(Chart())
+            self.items.append(self.charts[-1])
+        for section in sections:
+            group = Adw.PreferencesGroup(title=GLib.markup_escape_text(section["title"]),
+                                         description=GLib.markup_escape_text(section["about"]))
+            if section.get("buttons"):
+                group.set_header_suffix(self.button_box(section["buttons"]))
+            self.items.append(group)
+            # Values as wide as each other, so that the meters line up.
+            group.values = Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
+            for item in section["rows"]:
+                row = self.described_row(item)
+                if row.meter:
+                    group.values.add_widget(row.value)
+                self.rows.append(row)
+                group.add(row)
+        if page.get("note"):
+            self.items.append(Gtk.Label(label=page["note"], wrap=True, xalign=0, css_classes=["dim-label", "caption"]))
+
+    def button_box(self, buttons):
+        box = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, max_children_per_line=12, column_spacing=6, row_spacing=6)
+        if len(buttons) < 4:
+            box = Gtk.Box(spacing=8)
+        for b in buttons:
+            button = Gtk.Button(label=b["label"], tooltip_text=b["tip"], valign=Gtk.Align.CENTER)
+            if b.get("style"):
+                button.add_css_class(b["style"])
+            button.connect("clicked", lambda _, b=b: self.act(b["do"], b["arg"]))
+            box.append(button)
+        return box
+
+    def described_row(self, item):
+        row = Adw.ActionRow(use_markup=False, title_lines=1, subtitle_lines=2)
+        row.meter = row.value = None
+        row.keys = []
+        if "share" in item:
+            row.meter = Gtk.ProgressBar(valign=Gtk.Align.CENTER, width_request=140)
+            row.add_suffix(row.meter)
+        row.value = Gtk.Label(xalign=1, css_classes=["numeric"])
+        row.add_suffix(row.value)
+        for i, b in enumerate(item.get("buttons", [])):
+            button = Gtk.Button(valign=Gtk.Align.CENTER)
+            if b.get("icon"):
+                button.set_icon_name(b["icon"] + "-symbolic")
+                button.add_css_class("flat")
+            else:
+                button.set_label(b["label"])
+            # Looks at the row's latest contents, as the widgets are used again.
+            button.connect("clicked", lambda _, i=i: self.act(row.item["buttons"][i]["do"], row.item["buttons"][i]["arg"]))
+            row.keys.append(button)
+            row.add_suffix(button)
+        if "go" in item:
+            row.set_activatable(True)
+            row.add_suffix(Gtk.Image(icon_name="go-next-symbolic", css_classes=["dim-label"]))
+            row.connect("activated", lambda *_: self.act(row.item["go"]["do"], row.item["go"]["arg"]))
+        return row
+
+    def fill_row(self, row, item):
+        row.item = item
+        row.set_title(item["title"])
+        row.set_subtitle(item["about"])
+        public = any(b["do"] == "public" for b in item.get("buttons", []))
+        row.value.set_label(self.public if public else item["value"])
+        row.value.set_visible(bool(row.value.get_label()))
+        if row.meter:
+            row.meter.set_fraction(min(1, max(0, item["share"])))
+        for widget in (row.value, row.meter):
+            for tone in ("accent", "error") if widget else ():
+                (widget.add_css_class if item.get("tone") == tone else widget.remove_css_class)(tone)
+        for button, b in zip(row.keys, item.get("buttons", [])):
+            button.set_tooltip_text(b["tip"])
+        row.set_tooltip_text(item["go"]["tip"] if "go" in item else None)
+
+    def act(self, what, arg):
+        """Do what a button or row of a described page says, once its click is over."""
+        def later():
+            if what == "copy":
+                self.copy(arg)
+            elif what == "folder":
+                self.open_folder(arg)
+            elif what == "awake":
+                self.command(["--awake-" + arg], self.awake_done)
+            elif what == "public":
+                self.look_up()
+            elif what in ("span", "link"):
+                if what == "span":
+                    self.spans[self.page] = arg
+                else:
+                    self.link = arg
+                self.fetch()
+            else:
+                self.act_on_scan(what, arg)
+            return False
+        GLib.idle_add(later)
+
+    def awake_done(self, ok, text):
+        self.toast.add_toast(Adw.Toast(title="Updated" if ok else text, use_markup=False))
+        if self.page == "awake":
+            self.fetch()
+
+    def look_up(self):
+        """Ask for the public address. Only ever after a click."""
+        self.public = "Looking up…"
+        self.render()
+
+        def worker():
+            try:
+                with urllib.request.urlopen("https://api.ipify.org", timeout=10) as answer:
+                    found = str(ipaddress.ip_address(answer.read(64).decode().strip()))
+            except (OSError, ValueError):
+                found = "Not found"
+            GLib.idle_add(finish, found)
+
+        def finish(found):
+            self.public = found
+            if self.page == "network":
+                self.render()
+            return False
+        threading.Thread(target=worker, daemon=True).start()
+
+    def add_scan(self, page):
+        button = lambda label, do, arg="", tip="": dict(label=label, do=do, arg=arg, tip=tip or label)
+        if self.scanning:
+            page["sections"].append(dict(title=f"Scanning {self.scanning['title']}…", about=self.scanning["about"], rows=[],
+                                         buttons=[button("Cancel", "scan-cancel")]))
+            return
+        page["sections"].append(dict(
+            title="What uses space?", about=self.scan_note or "A scan only looks. It changes nothing.", rows=[], buttons=[
+                button("Home", "scan", str(Path.home()), "Scan your home folder"),
+                button("Whole disk", "scan", "/", "Scan everything on the system disk that your account can read"),
+                button("Folder…", "scan-choose", "", "Choose a folder to scan")]))
+        if not self.scan:
+            return
+        here, path = self.trail[-1]
+        buttons = [button("Back", "scan-back")] if len(self.trail) > 1 and not self.by_file else []
+        buttons.append(button("Folders", "scan-list") if self.by_file else button("Largest files", "scan-list"))
+        rows = []
+        if self.by_file:
+            most = max([f["bytes"] for f in self.scan["largest"]] or [1]) or 1
+            for f in self.scan["largest"]:
+                folder = str(Path(f["path"]).parent)
+                rows.append(dict(title=Path(f["path"]).name, about=folder, value=f["size"], share=f["bytes"] / most,
+                                 go=dict(do="folder", arg=folder, tip="Open the folder it is in")))
+            title, about = "Largest files", self.scan["title"]
+        else:
+            most = max([f["bytes"] for f in here["inside"]] or [1]) or 1
+            for i, f in enumerate(here["inside"]):
+                folder = "inside" in f
+                full = os.path.join(path, f["name"])
+                about = f"{f['files']:,} file{'s' if f['files'] != 1 else ''}" if folder else "File"
+                rows.append(dict(title=f["name"], about=about, value=f["size"], share=f["bytes"] / most,
+                                 buttons=[dict(icon="folder-open", label="Open", do="folder", arg=full if folder else path,
+                                               tip="Open the folder")],
+                                 go=dict(do="scan-into", arg=i, tip="Look inside") if folder
+                                 else dict(do="folder", arg=path, tip="Open the folder it is in")))
+            title, about = path, f"{here['size']} in all, of which {here['rest']} in smaller items"
+        page["sections"].append(dict(title=title, about=about, rows=rows, buttons=buttons))
+
+    def act_on_scan(self, what, arg):
+        if what == "scan":
+            self.start_scan(arg)
+        elif what == "scan-cancel":
+            self.cancel_scan()
+        elif what == "scan-choose":
+            dialog = Gtk.FileDialog(title="Choose a folder to scan")
+            dialog.select_folder(self, None, self.scan_chosen)
+            return
+        elif what == "scan-back":
+            self.trail.pop()
+        elif what == "scan-list":
+            self.by_file = not self.by_file
+        elif what == "scan-into":
+            here, path = self.trail[-1]
+            self.trail.append((here["inside"][arg], os.path.join(path, here["inside"][arg]["name"])))
+        if self.page == "storage":
+            self.render()
+
+    def scan_chosen(self, dialog, result):
+        try:
+            path = dialog.select_folder_finish(result).get_path()
+        except GLib.Error:
+            return
+        if path:
+            self.act_on_scan("scan", path)
+
+    def cancel_scan(self):
+        if self.scanning:
+            self.scanning["process"].kill()
+            self.scanning = None
+
+    def start_scan(self, path):
+        self.cancel_scan()
+        try:
+            process = subprocess.Popen([binary, "--scan", path], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                       text=True, errors="replace")
+        except OSError as exc:
+            self.scan_note = str(exc)
+            return
+        scan = self.scanning = dict(process=process, title=path, about="Starting…")
+
+        def worker():
+            found = None
+            with process:
+                for line in process.stdout:
+                    found = json.loads(line)
+                    if "tree" not in found:
+                        GLib.idle_add(progress, found)
+                problem = process.stderr.read().strip()
+            GLib.idle_add(finish, found, problem)
+
+        def progress(found):
+            scan["about"] = f"{found['files']:,} files, {found['size']}"
+            if self.scanning is scan and self.page == "storage":
+                self.render()
+            return False
+
+        def finish(found, problem):
+            # Cancelled, or replaced by another scan.
+            if self.scanning is not scan:
+                return False
+            self.scanning = None
+            if found and "tree" in found:
+                self.scan, self.trail, self.by_file = {**found, "title": path}, [(found["tree"], path)], False
+                self.scan_note = f"{found['files']:,} files in {found['seconds']} seconds."
+                if found["failed"]:
+                    self.scan_note += f" {found['failed']:,} folder{'s' if found['failed'] != 1 else ''} or files couldn’t be read by your account."
+            else:
+                self.scan_note = problem or "The scan stopped"
+            if self.page == "storage":
+                self.render()
+            return False
+        threading.Thread(target=worker, daemon=True).start()
 
     def show_ports(self, query):
         place = self.browser.get_vadjustment().get_value()

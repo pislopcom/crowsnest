@@ -22,12 +22,46 @@ assert window.page == "cpu"
 for index, (key, title) in enumerate(titles):
     window.select(index)
     assert window.page == key
-    assert window.actions.get_visible() == (key == "awake")
     assert window.bar_page.get_visible() == (key == "bar")
-window.report = "one\ntwo"
-window.search.set_text("two")
+# A described page: widgets stay while the page keeps its shape.
+window.select(1)
+def sample(value, title="lan0"):
+    return json.dumps(dict(summary="Connected", figures=[dict(label="Download", value=value, detail="")], charts=[dict(
+        title="Last", value="", detail="", kind="line", series=["a", "b"], bottom=0, top=10, ticks=[[0, "0"], [10, "10"]], start="", end="",
+        gap=1, points=[dict(x=0, values=[1, 2], text="first", label="1"), dict(x=1, values=[3, 4], text="last", label="2")])],
+        sections=[dict(title="Links", about="", rows=[dict(title=title, about="", value=value, share=0.5,
+            buttons=[dict(label="Copy", icon="edit-copy", do="copy", arg=title, tip="Copy")]), dict(title="vpn0", about="", value="")])]))
+window.report = sample("1 B/s")
 window.render()
-assert window.text.get_buffer().get_char_count() == 3
+kept = window.rows[0]
+window.report = sample("2 B/s", "lan1")
+window.render()
+assert window.rows[0] is kept and (kept.get_title(), kept.value.get_label()) == ("lan1", "2 B/s")
+assert window.figure_labels[0][0].get_label() == "2 B/s" and kept.item["buttons"][0]["arg"] == "lan1"
+window.charts[0].point(5000)
+assert window.charts[0].under.get_label() == ""
+window.charts[0].point(window.charts[0].place(1))
+assert window.charts[0].under.get_label().endswith("last")
+window.search.set_text("vpn")
+window.render()
+assert [r.get_title() for r in window.rows] == ["vpn0"]
+window.search.set_text("")
+window.report = "ip: not found"
+window.render()
+assert window.summary.get_label() == "Unavailable" and not window.rows
+# Storage: look inside a folder of a scan, and go back.
+window.select(3)
+window.report = json.dumps(dict(summary="", sections=[]))
+inner = dict(name="inner", bytes=5, size="5 B", files=1, rest="0 B", inside=[dict(name="file", bytes=5, size="5 B")])
+window.scan = dict(title="/sample", largest=[dict(path="/sample/inner/file", bytes=5, size="5 B")])
+window.trail = [(dict(name="/sample", bytes=5, size="5 B", files=1, rest="0 B", inside=[inner]), "/sample")]
+window.render()
+assert [r.get_title() for r in window.rows] == ["inner"]
+window.act_on_scan("scan-into", 0)
+assert [r.get_title() for r in window.rows] == ["file"] and window.trail[-1][1] == "/sample/inner"
+window.act_on_scan("scan-back", "")
+window.act_on_scan("scan-list", "")
+assert window.rows[0].get_subtitle() == "/sample/inner"
 import tempfile
 with tempfile.TemporaryDirectory() as temp:
     window.config = Path(temp) / "projects.json"

@@ -1,4 +1,3 @@
-use crate::{history, metrics};
 use serde_json::{Value, json};
 use std::{
     env, fs, io,
@@ -166,56 +165,43 @@ fn stop_timer() -> io::Result<()> {
     )))
 }
 /// Starts a timer in place of the last one, or only stops it.
-pub fn keep(minutes: Option<u32>) -> io::Result<String> {
-    stop_timer()?;
-    if let Some(n) = minutes {
-        run(
-            "systemd-run",
-            &[
-                "--user",
-                "--collect",
-                "--unit",
-                AWAKE,
-                "systemd-inhibit",
-                "--what=idle:sleep",
-                "--why=Crowsnest",
-                "sleep",
-                &format!("{n}m"),
-            ],
-        )?;
-        Ok(format!(
-            "Requested {n} minutes. Check Stay Awake for active inhibitors."
-        ))
-    } else {
-        Ok("Stopped".into())
+pub fn keep(what: &str) -> io::Result<String> {
+    if what == "stop" {
+        stop_timer()?;
+        return Ok("Stopped".into());
     }
+    let holder = crate::details::holder(what)?;
+    stop_timer()?;
+    let about = format!("--description=Crowsnest keeps this computer awake: {what}");
+    let mut args = vec![
+        "--user",
+        "--collect",
+        "--unit",
+        AWAKE,
+        &about,
+        "systemd-inhibit",
+    ];
+    args.extend([
+        "--what=idle:sleep",
+        "--who=Crowsnest",
+        "--why=Chosen on the Stay Awake page",
+    ]);
+    args.extend(holder.iter().map(String::as_str));
+    run("systemd-run", &args)?;
+    Ok("Started. Check Stay Awake for what keeps this computer awake.".into())
 }
 pub fn show(key: &str) -> io::Result<String> {
     let text = match key {
         "overview" => crate::sample_once()?,
-        "network" => format!(
-            "{}\n{}",
-            run("ip", &["-brief", "address"])?,
-            run("ip", &["-s", "link"])?
-        ),
-        "cpu" => ["-pcpu", "-rss"]
-            .iter()
-            .map(|sort| {
-                run("ps", &["-eo", "pid,comm,pcpu,pmem,rss", "--sort", sort])
-                    .map(|s| s.lines().take(11).collect::<Vec<_>>().join("\n"))
-            })
-            .collect::<io::Result<Vec<_>>>()?
-            .join("\n\n"),
-        "storage" => run("df", &["-h", "-x", "tmpfs", "-x", "devtmpfs"])?,
-        "battery" => metrics::battery(true),
-        "awake" => run("systemd-inhibit", &["--list", "--no-pager"])?,
         "agents" => report(crate::agents::list()?),
         "projects" => report(projects()?),
         "containers" => crate::containers::table()?,
         "ports" => crate::ports::table()?,
         "bar" => crate::bar::preview()?,
-        "data" | "history" => history::show(key == "data")?,
-        _ => return Err(io::Error::other("Unknown page. Use --help for the list.")),
+        _ => match crate::details::page(key, "", "") {
+            Some(page) => crate::details::text(&page?),
+            None => return Err(io::Error::other("Unknown page. Use --help for the list.")),
+        },
     };
     Ok(if text.is_empty() {
         "No entries".into()
