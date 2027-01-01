@@ -6,8 +6,11 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
-    fs,
+    env, fs,
     io::{self, Write},
+    os::unix::{fs::MetadataExt, process::CommandExt},
+    path::Path,
+    process::Command,
     sync::mpsc,
     thread,
     time::{Duration, Instant},
@@ -300,7 +303,14 @@ pub fn preview(markup: bool) -> io::Result<String> {
         false => settings.text(&values),
     })
 }
+/// Which file a program is: an update puts another one in its place.
+fn version(program: &Path) -> Option<(u64, i64)> {
+    let data = fs::metadata(program).ok()?;
+    Some((data.ino(), data.mtime()))
+}
 pub fn run() -> io::Result<()> {
+    let program = env::current_exe()?;
+    let (mine, mut seen) = (version(&program), version(&program));
     let mut recorder = history::Recorder::open()
         .inspect_err(|e| eprintln!("History unavailable: {e}"))
         .ok();
@@ -343,6 +353,13 @@ pub fn run() -> io::Result<()> {
                 thread::spawn(move || sender.send((item, unknown(slow(item.key)))));
             }
         }
+        // After an update, go on as the new version. Seen twice, so that it is there completely.
+        let installed = version(&program);
+        if installed.is_some() && installed != mine && installed == seen {
+            let error = Command::new(&program).args(env::args_os().skip(1)).exec();
+            eprintln!("The new version didn’t start: {error}");
+        }
+        seen = installed;
         let now = Sample::read()?;
         if let Some(writer) = &mut recorder
             && let Err(e) = {

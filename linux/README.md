@@ -32,6 +32,7 @@ Git, Docker or Podman, and systemd are needed only for their respective pages.
 3. Optionally copy the rules in `waybar.css` to Waybar's stylesheet. For the shortcut, include
    `include ~/.local/share/pislop-crowsnest/sway.conf` after setting `$mod` in Sway. Adjust the share path if using a custom XDG_DATA_HOME.
 4. Restart Waybar and reload Sway. Waybar runs the monitor. No login service is needed.
+   After an update the bar switches to the new version by itself within a few seconds.
 
 For terminal use, run `~/.local/bin/pislop-crowsnest --help` for page names. With no arguments it opens the window.
 Use `overview` for a one-second sample or `--menu` for the optional fuzzel menu.
