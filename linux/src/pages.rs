@@ -197,7 +197,7 @@ pub fn show(key: &str) -> io::Result<String> {
         "projects" => report(projects()?),
         "containers" => crate::containers::table()?,
         "ports" => crate::ports::table()?,
-        "bar" => crate::bar::preview()?,
+        "bar" => crate::bar::preview(false)?,
         _ => match crate::details::page(key, "", "") {
             Some(page) => crate::details::text(&page?),
             None => return Err(io::Error::other("Unknown page. Use --help for the list.")),

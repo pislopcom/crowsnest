@@ -92,6 +92,8 @@ const ITEMS: [Item; 10] = [
         30,
     ),
 ];
+/// The widest gap in pixels.
+const MOST: u64 = 100;
 const FIRST: [&str; 4] = ["cpu", "memory", "network", "battery"];
 type Values = BTreeMap<&'static str, String>;
 
@@ -100,6 +102,9 @@ pub struct Settings {
     items: Vec<(&'static Item, bool)>,
     labels: &'static str,
     speed: &'static str,
+    /// Pixels between two figures, and extra ones on both sides of them all.
+    gap: u64,
+    beside: u64,
 }
 impl Settings {
     fn parse(text: &str) -> Self {
@@ -110,6 +115,7 @@ impl Settings {
                 .find(|o| saved[key] == *o)
                 .unwrap_or(options[0])
         };
+        let pixels = |key: &str, usual: u64| saved[key].as_u64().map_or(usual, |n| n.min(MOST));
         let mut items: Vec<(&Item, bool)> = vec![];
         let chosen = saved["items"].as_array();
         for entry in chosen.into_iter().flatten().filter_map(Value::as_str) {
@@ -135,12 +141,30 @@ impl Settings {
             items,
             labels: pick("labels", ["words", "icons", "none"]),
             speed: pick("speed", ["full", "compact", "full"]),
+            gap: pixels("gap", 24),
+            beside: pixels("beside", 0),
         }
     }
     fn on(&self) -> impl Iterator<Item = &'static Item> {
         self.items.iter().filter(|(_, on)| *on).map(|(i, _)| *i)
     }
+    /// For Waybar and the window, with gaps in pixels.
+    fn markup(&self, values: &Values) -> String {
+        // A space of almost no size, made as wide as needed. At the ends, Pango needs something beside it.
+        let space = |n: u64| match n {
+            0 => String::new(),
+            n => format!("<span size='1' letter_spacing='{}'> </span>", n * 1024),
+        };
+        let edge = if self.beside == 0 { "" } else { "\u{200b}" };
+        let beside = space(self.beside);
+        // Also between download and upload.
+        let text = self.text(values).replace("   ", &space(self.gap));
+        format!("{edge}{beside}{text}{beside}{edge}")
+    }
     fn text(&self, values: &Values) -> String {
+        self.parts(values).join("   ")
+    }
+    fn parts(&self, values: &Values) -> Vec<String> {
         let parts: Vec<String> = self
             .on()
             .filter_map(|item| {
@@ -155,9 +179,9 @@ impl Settings {
             .collect();
         // Never empty: Waybar would hide it, and there would be nothing left to click.
         if parts.is_empty() {
-            return "Crowsnest".into();
+            return vec!["Crowsnest".into()];
         }
-        parts.join("   ")
+        parts
     }
     fn tooltip(&self, values: &Values) -> String {
         let mut rows: Vec<String> = self
@@ -237,10 +261,13 @@ pub fn describe() -> Value {
         .iter()
         .map(|(i, on)| json!({"key":i.key,"title":i.title,"about":i.about,"on":on}))
         .collect();
-    json!({"items":items,"labels":settings.labels,"speed":settings.speed})
+    let (side, file) = crate::waybar::side().unzip();
+    let back = serde_json::from_str::<Value>(&read_settings()).unwrap_or_default()["back"].take();
+    json!({"items":items,"labels":settings.labels,"speed":settings.speed,"gap":settings.gap,
+        "beside":settings.beside,"most":MOST,"side":side,"file":file,"back":back})
 }
 /// What the bar shows now.
-pub fn preview() -> io::Result<String> {
+pub fn preview(markup: bool) -> io::Result<String> {
     let settings = Settings::parse(&read_settings());
     let last = Sample::read()?;
     thread::sleep(Duration::from_millis(500));
@@ -248,7 +275,10 @@ pub fn preview() -> io::Result<String> {
     for item in settings.on().filter(|i| i.seconds > 0) {
         values.insert(item.key, unknown(slow(item.key)));
     }
-    Ok(settings.text(&values))
+    Ok(match markup {
+        true => settings.markup(&values),
+        false => settings.text(&values),
+    })
 }
 pub fn run() -> io::Result<()> {
     let mut recorder = history::Recorder::open()
@@ -307,7 +337,7 @@ pub fn run() -> io::Result<()> {
         writeln!(
             io::stdout().lock(),
             "{}",
-            json!({"text":settings.text(&values),"tooltip":settings.tooltip(&values)})
+            json!({"text":settings.markup(&values),"tooltip":settings.tooltip(&values)})
         )?;
         last = now;
     }
@@ -349,6 +379,22 @@ mod tests {
             Settings::parse(r#"{"items":[]}"#).text(&values),
             "Crowsnest"
         );
+        let spaced = |gap: u64, beside: u64| {
+            let text =
+                json!({"items":["+agents","+cpu"],"labels":"none","gap":gap,"beside":beside});
+            Settings::parse(&text.to_string()).markup(&values)
+        };
+        let space = |n| format!("<span size='1' letter_spacing='{n}'> </span>");
+        assert_eq!(spaced(0, 0), "27%");
+        assert_eq!(spaced(8, 0), format!("2{}7%", space(8192)));
+        assert_eq!(
+            spaced(0, 1),
+            format!("\u{200b}{0}27%{0}\u{200b}", space(1024))
+        );
+        let network = Values::from([("network", "↓ 1   ↑ 2".into())]);
+        let only = Settings::parse(r#"{"items":["+network"],"labels":"none","gap":8}"#);
+        assert_eq!(only.markup(&network), format!("↓ 1{}↑ 2", space(8192)));
+        assert_eq!(spaced(5000, 0), format!("2{}7%", space(102400)));
         assert_eq!(speed(11776, true), "11.5K");
         assert_eq!(speed(11776, false), "11.5 KiB/s");
         assert_eq!(

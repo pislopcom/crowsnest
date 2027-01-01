@@ -501,7 +501,8 @@ class Window(Adw.ApplicationWindow):
         def worker():
             try:
                 args = (["--page-json", key, *chosen] if key in described else
-                        [f"--{key}-json" if key in ("agents", "projects", "containers", "ports") else key])
+                        [f"--{key}-json" if key in ("agents", "projects", "containers", "ports") else "--bar-preview"
+                         if key == "bar" else key])
                 result = subprocess.run([binary, *args], capture_output=True, text=True,
                                         env=dict(os.environ, CROWSNEST_PROJECTS=":".join(roots),
                                                  # The first time, a rough figure now is better than a good one later.
@@ -530,7 +531,7 @@ class Window(Adw.ApplicationWindow):
             return
         self.title.set_subtitle(updated if ok else "Unavailable")
         if key == "bar":
-            self.preview.set_label(message)
+            (self.preview.set_markup if ok else self.preview.set_label)(message)
             if self.bar_changed:
                 self.bar_changed = False
                 self.fetch()
@@ -638,6 +639,24 @@ class Window(Adw.ApplicationWindow):
             row.set_selected(values.index(self.bar[key]))
             row.connect("notify::selected", lambda r, _, k=key, v=values: self.change_bar(self.bar, k, v[r.get_selected()]))
             group.add(row)
+        group = Adw.PreferencesGroup(title="Space and place")
+        self.choices.append(group)
+        for key, title, about in [("gap", "Gap between figures", "In pixels"),
+                                  ("beside", "Extra space beside the figures", "In pixels, on the left and the right")]:
+            row = Adw.SpinRow.new_with_range(0, self.bar["most"], 2)
+            row.set_title(title)
+            row.set_subtitle(about)
+            row.set_value(self.bar[key])
+            row.connect("notify::value", lambda r, _, k=key: self.change_bar(self.bar, k, int(r.get_value())))
+            group.add(row)
+        sides = ["left", "center", "right"]
+        side = self.bar["side"]
+        about = f"Changes {self.bar['file']} and reloads Waybar" if side else "Crowsnest isn’t in a list of modules in Waybar’s settings"
+        row = Adw.ComboRow(title="Side of the bar", subtitle=about, use_markup=False, sensitive=bool(side),
+                           model=Gtk.StringList.new(["Left", "Center", "Right"]))
+        row.set_selected(sides.index(side) if side else Gtk.INVALID_LIST_POSITION)
+        row.connect("notify::selected", lambda r, _: self.change_side(sides[r.get_selected()]))
+        group.add(row)
 
     def move_item(self, at, by):
         rows = self.bar["items"]
@@ -654,10 +673,27 @@ class Window(Adw.ApplicationWindow):
         target[key] = value
         self.save_bar()
 
+    def change_side(self, side):
+        old, back = self.bar["side"], self.bar["back"] or {}
+        if side == old:
+            return
+
+        def done(ok, text):
+            if ok:
+                # Going back later puts it between the same neighbours.
+                self.bar["back"] = {**back, old: int(text)}
+                self.bar["side"] = side
+                self.save_bar()
+            else:
+                self.toast.add_toast(Adw.Toast(title=text, use_markup=False))
+                self.load_bar()
+        self.command(["--bar-side", side, *([str(back[side])] if side in back else [])], done)
+
     def save_bar(self):
         if self.save(self.config.with_name("bar.json"), dict(
                 items=[("+" if i["on"] else "-") + i["key"] for i in self.bar["items"]],
-                labels=self.bar["labels"], speed=self.bar["speed"])):
+                labels=self.bar["labels"], speed=self.bar["speed"], gap=self.bar["gap"],
+                beside=self.bar["beside"], back=self.bar["back"])):
             self.bar_changed = "bar" in self.pending
             self.fetch()
 

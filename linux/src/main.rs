@@ -7,6 +7,7 @@ mod metrics;
 mod pages;
 mod ports;
 mod storage;
+mod waybar;
 use metrics::{Sample, delta};
 use std::{
     env,
@@ -126,6 +127,18 @@ fn start() -> io::Result<()> {
         ),
         Some("--bar-json") => {
             println!("{}", bar::describe());
+            Ok(())
+        }
+        Some("--bar-preview") => {
+            println!("{}", bar::preview(true)?);
+            Ok(())
+        }
+        Some("--bar-side") => {
+            let place = env::args().nth(3).and_then(|n| n.parse().ok());
+            println!(
+                "{}",
+                waybar::put(&env::args().nth(2).unwrap_or_default(), place)?
+            );
             Ok(())
         }
         Some("--waybar") => bar::run(),

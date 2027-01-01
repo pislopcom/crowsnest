@@ -81,9 +81,19 @@ with tempfile.TemporaryDirectory() as temp:
     window.move_item(0, 1)
     window.change_bar(window.bar["items"][0], "on", True)
     window.change_bar(window.bar, "labels", "icons")
+    window.change_bar(window.bar, "gap", 12)
+    # Never the real Waybar: this answers as if Crowsnest had been third on the left.
+    calls, command = [], window.command
+    window.bar["side"], window.bar["back"] = "left", None
+    window.command = lambda args, done, timeout=20: (calls.append(args), done(True, "2"))
+    window.change_side("right")
+    window.change_side("left")
+    window.command = command
+    assert calls == [["--bar-side", "right"], ["--bar-side", "left", "2"]]
     saved = json.loads((Path(temp) / "bar.json").read_text())
     assert [i[1:] for i in saved["items"]] == [before[1], before[0], *before[2:]]
     assert saved["items"][0][0] == "+" and saved["labels"] == "icons"
+    assert saved["gap"] == 12 and saved["back"] == dict(left=2, right=2)
     window.select(7)
     window.save_roots([temp])
     assert json.loads(window.config.read_text()) == [temp]
