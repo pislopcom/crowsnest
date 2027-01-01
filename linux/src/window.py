@@ -150,6 +150,8 @@ class Window(Adw.ApplicationWindow):
         super().__init__(application=app, title="Crowsnest", default_width=1040, default_height=710)
         self.pending = set()
         self.window_links = {}
+        self.busy, self.usage, self.shape, self.container_rows = {}, {}, None, {}
+        self.next_measure = 0
         self.page = None
         self.set_icon_name("com.pislop.crowsnest")
         layout = Gtk.Box()
@@ -240,6 +242,9 @@ class Window(Adw.ApplicationWindow):
         self.only = Gtk.ToggleButton(label="Needs attention")
         self.only.connect("toggled", lambda *_: self.render())
         tools.append(self.only)
+        self.running = Gtk.ToggleButton(label="Running only")
+        self.running.connect("toggled", lambda *_: self.render())
+        tools.append(self.running)
         self.add = Gtk.Button(label="Add folder…", css_classes=["suggested-action"])
         self.add.connect("clicked", self.pick)
         tools.append(self.add)
@@ -272,7 +277,9 @@ class Window(Adw.ApplicationWindow):
         self.actions.set_visible(self.page == "awake")
         self.bar_page.set_visible(self.page == "bar")
         self.search.set_visible(self.page not in ("overview", "bar"))
-        browse = self.page in ("agents", "projects")
+        browse = self.page in ("agents", "projects", "containers")
+        self.shape = None
+        self.running.set_visible(self.page == "containers")
         self.scroll.set_visible(not browse and self.page not in ("overview", "bar"))
         self.tools.set_visible(browse)
         self.browser.set_visible(browse)
@@ -284,10 +291,11 @@ class Window(Adw.ApplicationWindow):
         self.render()
         self.scroll.get_vadjustment().set_value(0)
         self.next_scan = GLib.get_monotonic_time() + 30000000
+        self.next_measure = 0
         self.fetch()
 
     def tick(self):
-        if self.page in ("overview", "network", "cpu", "battery", "agents", "ports", "awake", "bar"):
+        if self.page in ("overview", "network", "cpu", "battery", "agents", "containers", "ports", "awake", "bar"):
             self.fetch()
         if self.page == "projects" and GLib.get_monotonic_time() >= self.next_scan:
             self.next_scan = GLib.get_monotonic_time() + 30000000
@@ -305,7 +313,7 @@ class Window(Adw.ApplicationWindow):
         roots = tuple(self.roots)
         def worker():
             try:
-                arg = f"--{key}-json" if key in ("agents", "projects") else key
+                arg = f"--{key}-json" if key in ("agents", "projects", "containers") else key
                 result = subprocess.run([binary, arg], capture_output=True, text=True,
                                         env=dict(os.environ, CROWSNEST_PROJECTS=":".join(roots)),
                                         errors="replace", timeout=20)
@@ -349,7 +357,9 @@ class Window(Adw.ApplicationWindow):
         if key == "overview":
             self.toast.add_toast(Adw.Toast(title=message))
             return
-        if key in ("agents", "projects") and message == self.report:
+        if key == "containers" and ok:
+            self.measure()
+        if key in ("agents", "projects", "containers") and message == self.report:
             return
         self.report = message
         self.render()
@@ -358,6 +368,9 @@ class Window(Adw.ApplicationWindow):
         query = self.search.get_text().casefold()
         if self.page in ("agents", "projects"):
             self.browse(query)
+            return
+        if self.page == "containers":
+            self.show_containers(query)
             return
         value = "\n".join(line for line in self.report.splitlines() if query in line.casefold())
         buf = self.text.get_buffer()
@@ -541,6 +554,202 @@ class Window(Adw.ApplicationWindow):
         if not projects:
             self.items.append(Gtk.Label(label="Claude reports its status. Codex activity is estimated from recent turns.",
                                        wrap=True, xalign=0, css_classes=["dim-label"]))
+
+    def command(self, args, done, timeout=20):
+        """Run Crowsnest off the GTK thread, then call done(ok, text) on it."""
+        def worker():
+            try:
+                result = subprocess.run([binary, *args], capture_output=True, text=True, errors="replace", timeout=timeout)
+                ok, text = result.returncode == 0, result.stdout if result.returncode == 0 else result.stderr or result.stdout
+            except (OSError, subprocess.TimeoutExpired) as error:
+                ok, text = False, str(error)
+
+            def finish():
+                done(ok, text.strip())
+                return False
+            GLib.idle_add(finish)
+        threading.Thread(target=worker, daemon=True).start()
+
+    def measure(self):
+        now = GLib.get_monotonic_time()
+        if "usage" in self.pending or now < self.next_measure:
+            return
+        self.pending.add("usage")
+        self.next_measure = now + 10000000
+
+        def done(ok, text):
+            self.pending.discard("usage")
+            self.usage = json.loads(text) if ok else {}
+            if self.page == "containers":
+                self.render()
+        self.command(["--containers-usage"], done)
+
+    def show_containers(self, query):
+        try:
+            rows, problem = json.loads(self.report or "[]"), ""
+        except ValueError:
+            rows, problem = [], self.report
+        only = self.running.get_active()
+        shown = [r for r in rows if (r["state"] == "running" or not only) and query in " ".join(
+            [r["name"], r["image"], r["group"], r["status"], *(str(p["port"]) for p in r["ports"])]).casefold()]
+        # Times and usage change all the time. Rows are only built again when something else does.
+        shape = [problem, bool(self.report), bool(rows), dict(self.busy), [{**r, "status": ""} for r in shown]]
+        if shape != self.shape:
+            self.shape = shape
+            place = self.browser.get_vadjustment().get_value()
+            self.build_containers(shown, problem, bool(rows))
+            GLib.idle_add(self.browser.get_vadjustment().set_value, place)
+        if self.report:
+            count = sum(r["state"] == "running" for r in rows)
+            self.summary.set_label("Docker is unavailable" if problem else f"{count} of {len(rows)} running")
+        else:
+            self.summary.set_label("Loading…")
+        for item in shown:
+            parts = [item["image"], item["status"]]
+            if item["state"] == "running" and item["id"] in self.usage:
+                parts.append(self.usage[item["id"]])
+            self.container_rows[item["id"]].set_subtitle("  ·  ".join(parts))
+
+    def build_containers(self, shown, problem, some):
+        while child := self.items.get_first_child():
+            self.items.remove(child)
+        self.container_rows = {}
+        groups = {}
+        for item in shown:
+            groups.setdefault(item["group"], []).append(item)
+        # Groups with something running come first, and containers without a group last.
+        for name in sorted(groups, key=lambda g: (not g, all(r["state"] != "running" for r in groups[g]), g)):
+            title = name or ("Other containers" if len(groups) > 1 else "Containers")
+            group = Adw.PreferencesGroup(title=GLib.markup_escape_text(title))
+            self.items.append(group)
+            for item in groups[name]:
+                group.add(self.container_row(item))
+        if self.report and not shown:
+            group = Adw.PreferencesGroup()
+            group.add(Adw.ActionRow(title=problem or ("No matching containers" if some else "No containers yet"),
+                                    use_markup=False))
+            self.items.append(group)
+
+    def container_row(self, item):
+        state, key, center = item["state"], item["id"], Gtk.Align.CENTER
+        row = Adw.ActionRow(title=item["name"], use_markup=False, title_lines=1, subtitle_lines=2)
+        self.container_rows[key] = row
+        for port in item["ports"][:4]:
+            button = Gtk.Button(label=str(port["port"]), valign=center, css_classes=["flat"])
+            button.set_tooltip_text("Open " + port["url"] + ("\nOther devices may reach this port" if port["exposed"] else ""))
+            button.connect("clicked", lambda _, url=port["url"]: self.open_uri(url))
+            row.add_suffix(button)
+        if more := item["ports"][4:]:
+            row.add_suffix(Gtk.Label(label=f"+{len(more)}", css_classes=["dim-label"],
+                                     tooltip_text=", ".join(str(p["port"]) for p in more)))
+        # 130, 137 and 143 are the ordinary codes of a container that was stopped.
+        failed = re.match(r"Exited \((?!0\)|130\)|137\)|143\))", item["status"])
+        color = ("error" if failed or state == "dead" or "(unhealthy)" in item["status"]
+                 else {"running": "success", "paused": "warning", "restarting": "warning"}.get(state, "dim-label"))
+        busy = self.busy.get(key)
+        row.add_suffix(Gtk.Label(label=busy or ("Failed" if failed else state.capitalize()),
+                                 css_classes=["heading", "accent" if busy else color]))
+        logs = Gtk.Button(label="Logs", valign=center)
+        logs.connect("clicked", lambda *_: self.show_logs(item))
+        row.add_suffix(logs)
+        restart = Gtk.Button(label="Restart", valign=center,
+                             sensitive=state == "running" and not busy)
+        restart.connect("clicked", lambda *_: self.control(item, "restart", "Restarting…"))
+        row.add_suffix(restart)
+        verb, label, doing = {"running": ("stop", "Stop", "Stopping…"), "restarting": ("stop", "Stop", "Stopping…"),
+                              "paused": ("unpause", "Resume", "Resuming…")}.get(state, ("start", "Start", "Starting…"))
+        button = Gtk.Button(label=label, valign=center, width_request=84,
+                            sensitive=not busy and state not in ("dead", "removing"))
+        button.connect("clicked", lambda *_: self.control(item, verb, doing))
+        row.add_suffix(button)
+        return row
+
+    def control(self, item, verb, doing):
+        if verb == "stop" and item.get("temporary"):
+            dialog = Adw.MessageDialog(transient_for=self, heading=f"Stop and delete {item['name']}?",
+                                       body="It was started with --rm, so Docker deletes it and what it stored inside when it stops.")
+            dialog.add_response("cancel", "Cancel")
+            dialog.add_response("stop", "Stop and Delete")
+            dialog.set_response_appearance("stop", Adw.ResponseAppearance.DESTRUCTIVE)
+            dialog.connect("response", lambda _, answer: answer == "stop" and self.run_control(item, verb, doing))
+            dialog.present()
+            return
+        self.run_control(item, verb, doing)
+
+    def run_control(self, item, verb, doing):
+        key = item["id"]
+        if key in self.busy:
+            return
+        self.busy[key] = doing
+
+        def done(ok, text):
+            self.busy.pop(key, None)
+            if not ok:
+                self.toast.add_toast(Adw.Toast(title=text or f"Could not {verb} {item['name']}", use_markup=False))
+            self.next_measure = 0
+            if self.page == "containers":
+                self.render()
+                self.fetch()
+        # Docker gives a container time to finish before it stops it.
+        self.command(["--container-" + verb, key], done, 120)
+        # Not while the button that is being removed still handles its click.
+        GLib.idle_add(lambda: self.page == "containers" and self.render() and False)
+
+    def show_logs(self, item):
+        window = Adw.Window(transient_for=self, title=f"Logs: {item['name']}", default_width=860, default_height=560)
+        view = Adw.ToolbarView()
+        view.add_top_bar(Adw.HeaderBar())
+        text = Gtk.TextView(editable=False, cursor_visible=False, monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR, left_margin=16,
+                            right_margin=16, top_margin=12, bottom_margin=12)
+        scroll = Gtk.ScrolledWindow(child=text, vexpand=True)
+        view.set_content(scroll)
+        window.set_content(view)
+        keys = Gtk.ShortcutController()
+        keys.add_shortcut(Gtk.Shortcut.new(Gtk.ShortcutTrigger.parse_string("Escape"),
+                                           Gtk.ShortcutAction.parse_string("action(window.close)")))
+        window.add_controller(keys)
+        state = {"open": True, "reading": False, "last": None}
+
+        def done(_, found):
+            state["reading"] = False
+            if not state["open"] or found == state["last"]:
+                return
+            state["last"] = found
+            # Without colour codes, and a few very long lines must not slow the window down.
+            found = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f]", "", found)[-200000:]
+            adj = scroll.get_vadjustment()
+            place, end = adj.get_value(), adj.get_value() + adj.get_page_size() >= adj.get_upper() - 24
+            text.get_buffer().set_text(found or "Nothing logged yet")
+
+            def move():
+                if end:
+                    buffer = text.get_buffer()
+                    text.scroll_to_mark(buffer.create_mark(None, buffer.get_end_iter(), False), 0, True, 0, 1)
+                else:
+                    adj.set_value(place)
+                return False
+            GLib.idle_add(move)
+
+        def read():
+            if state["open"] and not state["reading"]:
+                state["reading"] = True
+                self.command(["--container-logs", item["id"]], done)
+            return state["open"]
+
+        def closed(*_):
+            state["open"] = False
+            return False
+        window.connect("close-request", closed)
+        read()
+        GLib.timeout_add_seconds(3, read)
+        window.present()
+        return window
+
+    def open_uri(self, uri):
+        try:
+            Gio.AppInfo.launch_default_for_uri(uri, self.get_display().get_app_launch_context())
+        except GLib.Error as exc:
+            self.toast.add_toast(Adw.Toast(title=str(exc)))
 
     def open_agent(self, item, target, hint):
         if not target or live_terminal(item) != target:

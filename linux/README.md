@@ -80,9 +80,12 @@ To remove it, undo the config changes, restart Waybar, reload Sway and run `scri
   network speed can be short. The bar follows within a few seconds. Icons need Font Awesome in the font list of Waybar's stylesheet.
   Only figures that are on are read: Git projects every five minutes, the disk every minute, containers and ports every 30 seconds.
   The choice is saved in `$XDG_CONFIG_HOME/pislop-crowsnest/bar.json`. `pislop-crowsnest bar` prints what the bar would show.
-- Containers lists Docker containers in the selected context.
+- Containers shows the Docker containers of the selected context, grouped by Compose project or k3d cluster, with processor and memory use.
+  Start, stop, restart or resume them, and read the last 500 lines of their logs, which follow while that window is open.
+  A port opens in the browser. Its tooltip says when other devices may reach it. Crowsnest never deletes a container, but Docker
+  deletes one started with `--rm` when it stops, so Crowsnest asks first.
 
 This first port lacks the [Mac app's](../README.md) alerts, automatic and lid-closed sleep controls,
-storage scans, container controls, per-app traffic and disk and battery history. It has no separate settings window.
+storage scans, per-app traffic and disk and battery history. It has no separate settings window.
 
 <p align="center"><a href="https://github.com/pislopcom"><img src="../docs/pislop-banner.gif" width="468" height="60" alt="Welcome to PiSlop: free Mac apps, 100% open source, 100% slop"></a></p>

@@ -48,6 +48,28 @@ with tempfile.TemporaryDirectory() as temp:
     window.only.set_active(True)
     window.save_roots([])
     assert json.loads(window.config.read_text()) == []
+window.select(8)
+rows = [dict(id=i, name=n, image="sample", state=s, status=t, group=g, ports=p, temporary=False) for i, n, s, t, g, p in [
+    ("0a", "web", "running", "Up 2 hours", "shop", [dict(port=8080, url="http://localhost:8080", exposed=True)]),
+    ("0b", "job", "exited", "Exited (1) 1 hour ago", "", []), ("0c", "old", "exited", "Exited (143) 1 hour ago", "", [])]]
+window.report, window.usage = json.dumps(rows), {"0a": "1.00% CPU · 3 MiB"}
+window.render()
+assert window.summary.get_label() == "1 of 3 running"
+kept = window.container_rows["0a"]
+assert kept.get_subtitle().endswith("3 MiB")
+window.usage = {"0a": "2.00% CPU · 4 MiB"}
+window.render()
+assert window.container_rows["0a"] is kept and kept.get_subtitle().endswith("4 MiB")
+window.running.set_active(True)
+assert list(window.container_rows) == ["0a"]
+window.running.set_active(False)
+window.search.set_text("8080")
+window.render()
+assert list(window.container_rows) == ["0a"]
+window.search.set_text("")
+window.report = "docker: cannot connect"
+window.render()
+assert window.summary.get_label() == "Docker is unavailable" and not window.container_rows
 window.select(6)
 window.report = json.dumps([dict(name="Example", folder="/sample", detail="Codex",
                                  status="Working", time=1767225600)])
